@@ -6,7 +6,9 @@ import PixelVeilCore
 /// 离线还原诊断：读混淆片 → 内存逆变换 → 写一份明文 mp4（不处理音轨）。
 /// 仅用于定位方格线/往返质量问题，GUI 播放走 RevealController。
 enum RevealEngine {
-    static func reveal(input: URL, output: URL, payload: String) throws -> Int {
+    /// startFrame：输入片第一帧对应原片的帧号（用于 GOP 对齐切片后的 epoch 对位）
+    static func reveal(input: URL, output: URL, payload: String,
+                       startFrame: Int = 0) throws -> Int {
         let asset = AVURLAsset(url: input)
         guard let track = asset.tracks(withMediaType: .video).first else {
             throw ProtectError.noVideoTrack
@@ -33,9 +35,12 @@ enum RevealEngine {
         try? FileManager.default.removeItem(at: output)
         let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = false
-        let bitrate = max(2_000_000, w * h / 1000 * 8)
+        let fps = max(track.nominalFrameRate, 1)
+        // 诊断工具：高质量重编码，避免还原侧再叠一层压缩损伤干扰测量
+        let scaledBitrate = max(2_000_000, Int(Double(w) * Double(h) * Double(fps) * 0.12))
         let compression: [String: Any] = [
-            AVVideoAverageBitRateKey: bitrate,
+            AVVideoAverageBitRateKey: scaledBitrate,
+            AVVideoQualityKey: 0.85,
             AVVideoMaxKeyFrameIntervalKey: Tiling.epochLen,
             AVVideoAllowFrameReorderingKey: false,
             AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
@@ -70,7 +75,7 @@ enum RevealEngine {
         while let sample = trackOut.copyNextSampleBuffer() {
             guard let srcBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-            let epoch = frames / Tiling.epochLen
+            let epoch = (startFrame + frames) / Tiling.epochLen
             if epoch != paramsEpoch {
                 params = FrameParams(tiling: tiling, derivation: deriv, epoch: epoch)
                 paramsEpoch = epoch

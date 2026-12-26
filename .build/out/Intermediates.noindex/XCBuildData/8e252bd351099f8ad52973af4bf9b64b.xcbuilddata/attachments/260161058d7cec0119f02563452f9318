@@ -1,4 +1,0 @@
-module PixelVeilCore {
-header "PixelVeilCore-Swift.h"
-export *
-}

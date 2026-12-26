@@ -100,15 +100,37 @@ final class ProtectEngine {
         let writer = try AVAssetWriter(outputURL: videoTemp, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = false
 
-        let bitrate = max(2_000_000, w * h / 1000 * 8)
-        let compression: [String: Any] = [
-            AVVideoAverageBitRateKey: bitrate,
+        // 混淆画面是高频接缝的马赛克，码率需求远高于原片。
+        // 旧公式 w*h/1000*8 在 1080p 只有 ~17 kbps，永远落到 2 Mbps 下限：
+        // 1080p 下 40×40 块边界被粗量化，还原后对齐成规则暗格（"方格线"）。
+        // 改为恒定质量优先（码率随内容自适应），并按 分辨率×帧率 缩放码率，
+        // 作为不支持 Quality 的编码器的回退。
+        let scaledBitrate = max(2_000_000, Int(Double(w) * Double(h) * Double(fps) * 0.12))
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: scaledBitrate,
+            AVVideoQualityKey: 0.75,                          // 恒定质量优先
             AVVideoMaxKeyFrameIntervalKey: Tiling.epochLen,   // GOP = 100
             AVVideoAllowFrameReorderingKey: false,            // 禁 B 帧
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
             AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
         ]
+        var encodeDesc = "cq0.75"
+        // 调试钩子：PV_BITRATE 强制纯码率模式；PV_QUALITY 覆盖质量（≤0 移除）
+        if let b = Int(ProcessInfo.processInfo.environment["PV_BITRATE"] ?? "") {
+            compression[AVVideoAverageBitRateKey] = b
+            compression.removeValue(forKey: AVVideoQualityKey)
+            encodeDesc = "abr\(b)"
+        }
+        if let q = Float(ProcessInfo.processInfo.environment["PV_QUALITY"] ?? "") {
+            if q > 0 {
+                compression[AVVideoQualityKey] = q
+                encodeDesc = "cq\(q)"
+            } else {
+                compression.removeValue(forKey: AVVideoQualityKey)
+                encodeDesc = "abr"
+            }
+        }
         let writerSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: w,
@@ -134,16 +156,18 @@ final class ProtectEngine {
         let meta = AVMutableMetadataItem()
         meta.keySpace = .quickTimeMetadata
         meta.key = "com.pixelveil.info" as NSString
-        let metaJSON = "{\"version\":\"1.2.1\",\"blockSize\":" + String(tiling.blockSize)
+        let metaJSON = "{\"version\":\"1.2.2\",\"blockSize\":" + String(tiling.blockSize)
             + ",\"epochLen\":" + String(Tiling.epochLen)
             + ",\"width\":" + String(w) + ",\"height\":" + String(h)
             + ",\"tilingMode\":\"square+rect\",\"pose\":\"d4/d2\""
             + ",\"gop\":" + String(Tiling.epochLen) + ",\"affectsPixels\":false"
+            + ",\"videoEncode\":\"" + encodeDesc + "\""
             + ",\"audio\":"
             + (audioPlan == nil
                 ? "\"none\""
-                : "{\"mode\":\"block\""
+                : "{\"mode\":\"chunk\""
                     + ",\"blockFrames\":" + String(AudioMasker.defaultBlockFrames)
+                    + ",\"superChunks\":" + String(AudioMasker.defaultSuperChunks)
                     + ",\"channels\":" + String(audioPlan!.channels)
                     + ",\"sampleRate\":" + String(Int(audioPlan!.sampleRate)) + "}")
             + "}"
@@ -252,7 +276,7 @@ final class ProtectEngine {
             audioSummary = "已用同一密钥混淆 · \(Int(plan.sampleRate.rounded())) Hz · "
                 + "\(plan.channels) 声道 · \(AudioMasker.defaultBlockFrames) 帧/块 · \(audioFramesWritten) 帧"
         } else {
-            try FileManager.default.removeItem(at: output)
+            try? FileManager.default.removeItem(at: output)
             try FileManager.default.moveItem(at: videoTemp, to: output)
         }
 

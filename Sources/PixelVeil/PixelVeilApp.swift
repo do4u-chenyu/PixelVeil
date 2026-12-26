@@ -54,18 +54,21 @@ struct PixelVeilApp: App {
     }
 
     /// 诊断：把混淆片视频轨还原成明文 mp4（不处理音轨）
+    /// 可选第 5 参 startFrame：切片第一帧对应原片的帧号（须为 100 的倍数）
     static func runReveal(_ args: [String]) -> Never {
         guard args.count >= 5 else {
             FileHandle.standardError.write(
-                Data("用法: PixelVeil --reveal <in.mp4> <out.mp4> <PAYLOAD52>\n".utf8))
+                Data("用法: PixelVeil --reveal <in.mp4> <out.mp4> <PAYLOAD52> [startFrame]\n".utf8))
             exit(2)
         }
         do {
+            let startFrame = args.count >= 6 ? (Int(args[5]) ?? 0) : 0
             let frames = try RevealEngine.reveal(
                 input: URL(fileURLWithPath: args[2]),
                 output: URL(fileURLWithPath: args[3]),
-                payload: args[4])
-            print("{\"revealed\":true,\"frames\":\(frames)}")
+                payload: args[4],
+                startFrame: startFrame)
+            print("{\"revealed\":true,\"frames\":\(frames),\"startFrame\":\(startFrame)}")
             exit(0)
         } catch {
             FileHandle.standardError.write(Data("错误: \(error.localizedDescription)\n".utf8))
