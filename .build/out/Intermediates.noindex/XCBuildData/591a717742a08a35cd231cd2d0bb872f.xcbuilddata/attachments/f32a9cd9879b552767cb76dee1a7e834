@@ -1,0 +1,41 @@
+{
+  "" : {
+    "const-values" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeil-primary.swiftconstvalues",
+    "dependencies" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeil-primary.d",
+    "diagnostics" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeil-primary.dia",
+    "emit-module-dependencies" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeil-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeil-primary-emit-module.dia",
+    "pch" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeil-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeil-primary.swiftdeps"
+  },
+  "/Users/youri/github-ftlife/PixelVeil/Sources/PixelVeil/AudioDecode.swift" : {
+    "index-unit-output-path" : "/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/AudioDecode.o",
+    "llvm-bc" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/AudioDecode.bc",
+    "object" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/AudioDecode.o"
+  },
+  "/Users/youri/github-ftlife/PixelVeil/Sources/PixelVeil/ContentView.swift" : {
+    "index-unit-output-path" : "/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/ContentView.o",
+    "llvm-bc" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/ContentView.bc",
+    "object" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/ContentView.o"
+  },
+  "/Users/youri/github-ftlife/PixelVeil/Sources/PixelVeil/KeychainStore.swift" : {
+    "index-unit-output-path" : "/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/KeychainStore.o",
+    "llvm-bc" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/KeychainStore.bc",
+    "object" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/KeychainStore.o"
+  },
+  "/Users/youri/github-ftlife/PixelVeil/Sources/PixelVeil/PixelVeilApp.swift" : {
+    "index-unit-output-path" : "/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeilApp.o",
+    "llvm-bc" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeilApp.bc",
+    "object" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/PixelVeilApp.o"
+  },
+  "/Users/youri/github-ftlife/PixelVeil/Sources/PixelVeil/ProtectEngine.swift" : {
+    "index-unit-output-path" : "/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/ProtectEngine.o",
+    "llvm-bc" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/ProtectEngine.bc",
+    "object" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/ProtectEngine.o"
+  },
+  "/Users/youri/github-ftlife/PixelVeil/Sources/PixelVeil/RevealController.swift" : {
+    "index-unit-output-path" : "/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealController.o",
+    "llvm-bc" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealController.bc",
+    "object" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealController.o"
+  }
+}

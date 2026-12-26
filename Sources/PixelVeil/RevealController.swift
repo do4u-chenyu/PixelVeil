@@ -24,6 +24,14 @@ final class RevealController: ObservableObject {
     let displayLayer = AVSampleBufferDisplayLayer()
     private var timebase: CMTimebase?
 
+    // 音轨：解码后先在内存里还原，再交给 AVAudioEngine；明文音频同样不落盘
+    private let audioEngine = AVAudioEngine()
+    private let audioNode = AVAudioPlayerNode()
+    private var audioBuffer: AVAudioPCMBuffer?
+    private var audioAttached = false
+    private var audioStarted = false
+    @Published var audioInfo: String = "无音轨"
+
     private let queue = DispatchQueue(label: "pixelveil.reveal", qos: .userInitiated)
     private var reader: AVAssetReader?
     private var output: AVAssetReaderTrackOutput?
@@ -98,6 +106,9 @@ final class RevealController: ObservableObject {
                 self.paramsCache.removeAll()
                 self.firstPTS = .invalid
 
+                // 音轨：整体解码 + 逆置换，得到可播的 PCM（文件里仍是噪声）
+                self.prepareAudio(url: url, deriv: deriv)
+
                 // 跳到指定帧（逐帧丢弃，保证帧号与密钥派生一致）
                 var idx = 0
                 if position > 0 {
@@ -164,6 +175,7 @@ final class RevealController: ObservableObject {
                     CMTimebaseSetTime(tb, time: pts)
                     CMTimebaseSetRate(tb, rate: 1)
                 }
+                startAudio()
             }
             if let sb = makeSampleBuffer(pixelBuffer: dstBuf, pts: pts,
                                          duration: CMSampleBufferGetDuration(sample)) {
@@ -187,6 +199,57 @@ final class RevealController: ObservableObject {
                 self.running = false
             }
         }
+    }
+
+    // MARK: - 音轨
+
+    /// 整体解码音轨 → 逐块逆置换 → 内存里的 PCM。文件里的音频仍是打散的，明文不落盘。
+    private func prepareAudio(url: URL, deriv: KeyDerivation) {
+        audioBuffer = nil
+        audioStarted = false
+        audioInfo = "无音轨"
+
+        guard let pcm = try? AudioDecode.decodeAll(url: url), pcm.frames > 0 else { return }
+        let ch = pcm.channels
+        let sr = pcm.sampleRate
+
+        // 与编码端同一套推导：超块号当 epoch，超块内把 1024 帧小片的顺序摆回去
+        let masker = AudioMasker(derivation: deriv, channels: ch,
+                                 blockFrames: AudioMasker.defaultBlockFrames,
+                                 superChunks: AudioMasker.defaultSuperChunks)
+        var restored = masker.process(pcm.samples, inverse: true)
+        restored.append(contentsOf: masker.flush())
+        let frames = restored.count / ch
+        guard frames > 0,
+              let outFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr,
+                                         channels: AVAudioChannelCount(ch), interleaved: false),
+              let buf = AVAudioPCMBuffer(pcmFormat: outFmt,
+                                         frameCapacity: AVAudioFrameCount(frames)) else { return }
+        buf.frameLength = AVAudioFrameCount(frames)
+        if let dst = buf.floatChannelData {
+            for c in 0..<ch {
+                for i in 0..<frames { dst[c][i] = Float(restored[i * ch + c]) / 32767.0 }
+            }
+        }
+        audioBuffer = buf
+
+        if audioAttached { audioEngine.disconnectNodeOutput(audioNode) }
+        else { audioEngine.attach(audioNode) }
+        audioEngine.connect(audioNode, to: audioEngine.mainMixerNode, format: outFmt)
+        audioAttached = true
+        if !audioEngine.isRunning { try? audioEngine.start() }
+        audioInfo = "音轨已还原 · \(Int(sr.rounded())) Hz · \(ch) 声道 · \(frames) 帧"
+    }
+
+    private func startAudio() {
+        guard let buf = audioBuffer else { return }
+        if audioStarted {
+            audioNode.play()
+            return
+        }
+        audioNode.scheduleBuffer(buf, at: nil, options: [], completionHandler: nil)
+        audioNode.play()
+        audioStarted = true
     }
 
     // MARK: - 变换
@@ -254,6 +317,7 @@ final class RevealController: ObservableObject {
     func play() {
         paused = false
         if let tb = timebase { CMTimebaseSetRate(tb, rate: 1) }
+        if audioStarted { audioNode.play() }
         if state == .paused { state = .playing }
         if state == .loading { state = .playing }
     }
@@ -261,6 +325,7 @@ final class RevealController: ObservableObject {
     func pause() {
         paused = true
         if let tb = timebase { CMTimebaseSetRate(tb, rate: 0) }
+        audioNode.pause()
         if state == .playing || state == .loading { state = .paused }
     }
 
@@ -271,6 +336,9 @@ final class RevealController: ObservableObject {
         reader = nil
         output = nil
         displayLayer.flush()
+        audioNode.stop()
+        audioStarted = false
+        audioBuffer = nil
         state = .idle
         if let tb = timebase { CMTimebaseSetRate(tb, rate: 0) }
     }

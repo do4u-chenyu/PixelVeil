@@ -106,6 +106,7 @@ struct ProtectView: View {
                         Text("分组：\(r.groupSummary)")
                             .font(.system(.caption, design: .monospaced))
                         Text("帧数 \(r.frameCount) · 输出 \(byteString(r.outputBytes))")
+                        Text("音轨：\(r.audioSummary)")
                         ForEach(r.notes, id: \.self) { n in
                             Text("注意：\(n)").font(.caption).foregroundStyle(.orange)
                         }
@@ -289,6 +290,7 @@ struct RevealView: View {
                 Text(ctrl.info).font(.system(.caption, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
+            Text(ctrl.audioInfo).font(.caption).foregroundStyle(.secondary)
             Text("解码在内存中完成，明文帧不写入磁盘。混淆视频本身是标准 H.264，任何播放器都能打开（看到的是碎片画面）。")
                 .font(.caption2).foregroundStyle(.tertiary)
             Spacer(minLength: 0)

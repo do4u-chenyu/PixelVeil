@@ -12,6 +12,7 @@ struct ProtectReport {
     var blockCount: Int
     var groupSummary: String
     var outputBytes: Int
+    var audioSummary: String
     var notes: [String]
 }
 
@@ -21,6 +22,7 @@ enum ProtectError: LocalizedError {
     case readerFailed(String)
     case writerFailed(String)
     case poolUnavailable
+    case audioFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +31,7 @@ enum ProtectError: LocalizedError {
         case .readerFailed(let m): return "解码失败：\(m)"
         case .writerFailed(let m): return "编码失败：\(m)"
         case .poolUnavailable: return "无法取得像素缓冲池"
+        case .audioFailed(let m): return "音轨处理失败：\(m)"
         }
     }
 }
@@ -62,6 +65,20 @@ final class ProtectEngine {
         // 统一在 420v（8-bit 视频域）处理；若源片为 HDR/10-bit，此处会发生一次转换
         notes.append("统一在 8-bit 4:2:0 视频域处理；HDR/10-bit 源片会丢失高动态信息")
 
+        // ---- 音轨规划：与画面同一把密钥，用 AVAudioFile 读 PCM 再写 AAC
+        var audioPlan: (url: URL, sampleRate: Double, channels: Int)?
+        if asset.tracks(withMediaType: .audio).first != nil {
+            if let opened = try? AudioDecode.open(url: input) {
+                let sr = opened.sampleRate
+                let ch = opened.channels
+                if sr > 0, ch > 0, opened.probe.length > 0 { audioPlan = (input, sr, ch) }
+            }
+            if audioPlan == nil {
+                notes.append("源片有音轨，但音轨格式无法解码为 PCM，输出将不含音轨")
+            }
+        }
+        var audioSummary = "无音轨"
+
         // ---- Reader
         let reader = try AVAssetReader(asset: asset)
         let outSettings: [String: Any] = [
@@ -76,9 +93,11 @@ final class ProtectEngine {
         }
         reader.add(trackOut)
 
-        // ---- Writer
+        // ---- Writer（先写视频轨到临时文件，音轨单独写，最后合流）
+        let videoTemp = output.deletingPathExtension().appendingPathExtension("pv-video.mp4")
+        try? FileManager.default.removeItem(at: videoTemp)
         try? FileManager.default.removeItem(at: output)
-        let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+        let writer = try AVAssetWriter(outputURL: videoTemp, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = false
 
         let bitrate = max(2_000_000, w * h / 1000 * 8)
@@ -119,7 +138,15 @@ final class ProtectEngine {
             + ",\"epochLen\":" + String(Tiling.epochLen)
             + ",\"width\":" + String(w) + ",\"height\":" + String(h)
             + ",\"tilingMode\":\"square+rect\",\"pose\":\"d4/d2\""
-            + ",\"gop\":" + String(Tiling.epochLen) + ",\"affectsPixels\":false}"
+            + ",\"gop\":" + String(Tiling.epochLen) + ",\"affectsPixels\":false"
+            + ",\"audio\":"
+            + (audioPlan == nil
+                ? "\"none\""
+                : "{\"mode\":\"block\""
+                    + ",\"blockFrames\":" + String(AudioMasker.defaultBlockFrames)
+                    + ",\"channels\":" + String(audioPlan!.channels)
+                    + ",\"sampleRate\":" + String(Int(audioPlan!.sampleRate)) + "}")
+            + "}"
         meta.value = metaJSON as NSString
         meta.dataType = kCMMetadataBaseDataType_UTF8 as String
         writer.metadata = [meta]
@@ -132,6 +159,7 @@ final class ProtectEngine {
         }
         writer.startSession(atSourceTime: .zero)
 
+        var audioFramesWritten = 0
         guard let pool = adaptor.pixelBufferPool else {
             reader.cancelReading()
             throw ProtectError.poolUnavailable
@@ -157,11 +185,6 @@ final class ProtectEngine {
                 paramsEpoch = epoch
             }
             guard let p = params else { continue }
-
-            while !input.isReadyForMoreMediaData {
-                Thread.sleep(forTimeInterval: 0.004)
-                if isCancelled { break }
-            }
 
             var dstBuffer: CVPixelBuffer?
             guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &dstBuffer)
@@ -195,6 +218,23 @@ final class ProtectEngine {
             throw ProtectError.writerFailed(writer.error?.localizedDescription ?? "写入未完成")
         }
 
+        // ---- 音轨：单独写一份 AAC（同一 writer 里两轨会互相等死，实测会卡住），再合流
+        if let plan = audioPlan {
+            let audioTemp = output.deletingPathExtension().appendingPathExtension("pv-audio.m4a")
+            audioFramesWritten = try AudioWriter.write(
+                url: plan.url, sampleRate: plan.sampleRate, channels: plan.channels,
+                payload: payload, to: audioTemp,
+                isCancelled: { [weak self] in self?.isCancelled ?? false })
+            try mux(video: videoTemp, audio: audioTemp, output: output)
+            try? FileManager.default.removeItem(at: videoTemp)
+            try? FileManager.default.removeItem(at: audioTemp)
+            audioSummary = "已用同一密钥混淆 · \(Int(plan.sampleRate.rounded())) Hz · "
+                + "\(plan.channels) 声道 · \(AudioMasker.defaultBlockFrames) 帧/块 · \(audioFramesWritten) 帧"
+        } else {
+            try FileManager.default.removeItem(at: output)
+            try FileManager.default.moveItem(at: videoTemp, to: output)
+        }
+
         let attrs = try? FileManager.default.attributesOfItem(atPath: output.path)
         let bytes = ((attrs?[.size] as? NSNumber)?.intValue) ?? 0
         let summary = tiling.groups.map { "\($0.key)×\($0.blocks.count)" }
@@ -202,7 +242,169 @@ final class ProtectEngine {
         return ProtectReport(frameCount: frames, width: w, height: h,
                              blockSize: tiling.blockSize, blockCount: tiling.totalBlocks,
                              groupSummary: summary, outputBytes: bytes,
-                             notes: notes)
+                             audioSummary: audioSummary, notes: notes)
+    }
+
+    // MARK: - 音轨
+
+    /// 音轨单独写成一个 m4a：单输入 writer 不会和视频轨互相等死。
+    enum AudioWriter {
+        static func write(url: URL, sampleRate: Double, channels: Int,
+                          payload: String, to output: URL,
+                          isCancelled: () -> Bool) throws -> Int {
+            let decoder = try AudioDecode.AudioReader(url: url)
+            let chunk = AudioMasker.defaultBlockFrames
+
+            var asbd = AudioStreamBasicDescription(
+                mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                mBytesPerPacket: UInt32(2 * channels), mFramesPerPacket: 1,
+                mBytesPerFrame: UInt32(2 * channels), mChannelsPerFrame: UInt32(channels),
+                mBitsPerChannel: 16, mReserved: 0)
+            var fmtOut: CMAudioFormatDescription?
+            guard CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &asbd,
+                                                 layoutSize: 0, layout: nil, magicCookieSize: 0,
+                                                 magicCookie: nil, extensions: nil,
+                                                 formatDescriptionOut: &fmtOut) == noErr,
+                  let fmt = fmtOut else {
+                throw ProtectError.audioFailed("无法建立 PCM 格式描述")
+            }
+
+            try? FileManager.default.removeItem(at: output)
+            let writer = try AVAssetWriter(outputURL: output, fileType: .m4a)
+            let settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: sampleRate,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitRateKey: max(96_000, 64_000 * channels),
+            ]
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
+            input.expectsMediaDataInRealTime = false
+            guard writer.canAdd(input) else {
+                throw ProtectError.audioFailed("写入器不接受 AAC 音轨")
+            }
+            writer.add(input)
+            guard writer.startWriting() else {
+                throw ProtectError.audioFailed(writer.error?.localizedDescription ?? "无法开始写音轨")
+            }
+            writer.startSession(atSourceTime: .zero)
+
+            let masker = AudioMasker(payload: payload, channels: channels, blockFrames: chunk)
+            var emitted = 0
+            // 调试：PV_AUDIODUMP=<path> 把编码侧读到的原始 PCM 落盘，用于核对解码路径
+            var dumpHandle: FileHandle?
+            if let path = ProcessInfo.processInfo.environment["PV_AUDIODUMP"] {
+                FileManager.default.createFile(atPath: path, contents: nil)
+                dumpHandle = FileHandle(forWritingAtPath: path)
+            }
+            func dump(_ samples: [Int16]) {
+                guard let h = dumpHandle, !samples.isEmpty else { return }
+                h.write(Data(bytes: samples, count: samples.count * 2))
+            }
+
+            func append(_ samples: [Int16]) throws {
+                let frames = samples.count / channels
+                guard frames > 0 else { return }
+                let byteCount = frames * channels * 2
+                var blockOut: CMBlockBuffer?
+                guard CMBlockBufferCreateWithMemoryBlock(
+                    allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: byteCount,
+                    blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+                    dataLength: byteCount, flags: 0, blockBufferOut: &blockOut) == noErr,
+                    let block = blockOut, CMBlockBufferAssureBlockMemory(block) == noErr else {
+                    throw ProtectError.audioFailed("无法分配音频数据块")
+                }
+                samples.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress {
+                        _ = CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block,
+                                                          offsetIntoDestination: 0,
+                                                          dataLength: byteCount)
+                    }
+                }
+                let timescale = CMTimeScale(sampleRate.rounded())
+                var timing = CMSampleTimingInfo(
+                    duration: CMTime(value: 1, timescale: timescale),
+                    presentationTimeStamp: CMTime(value: CMTimeValue(emitted), timescale: timescale),
+                    decodeTimeStamp: .invalid)
+                var size = byteCount
+                var sb: CMSampleBuffer?
+                guard CMSampleBufferCreateReady(
+                    allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: fmt,
+                    sampleCount: frames, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                    sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sb) == noErr,
+                    let out = sb else {
+                    throw ProtectError.audioFailed("无法建立音频样本缓冲")
+                }
+                while !input.isReadyForMoreMediaData {
+                    if isCancelled() { throw ProtectError.writerFailed("已取消") }
+                    Thread.sleep(forTimeInterval: 0.002)
+                }
+                if !input.append(out) {
+                    throw ProtectError.writerFailed("音轨 append 失败")
+                }
+            }
+
+            while true {
+                if isCancelled() { throw ProtectError.writerFailed("已取消") }
+                guard let chunkSamples = decoder.next() else { break }
+                if chunkSamples.isEmpty { continue }
+                dump(chunkSamples)
+                let masked = masker.process(chunkSamples, inverse: false)
+                try append(masked)
+                emitted += masked.count / channels
+            }
+            try? dumpHandle?.close()
+            let tail = masker.flush()
+            try append(tail)
+            emitted += tail.count / channels
+
+            input.markAsFinished()
+            let sem = DispatchSemaphore(value: 0)
+            writer.finishWriting { sem.signal() }
+            sem.wait()
+            guard writer.status == .completed else {
+                throw ProtectError.audioFailed(writer.error?.localizedDescription ?? "音轨写入未完成")
+            }
+            guard emitted > 0 else {
+                throw ProtectError.audioFailed("没有读到可用的音频样本")
+            }
+            return emitted
+        }
+    }
+
+    /// 视频轨 + 音轨合流（passthrough，不重编码）
+    private func mux(video: URL, audio: URL, output: URL) throws {
+        let vAsset = AVURLAsset(url: video)
+        let aAsset = AVURLAsset(url: audio)
+        guard let vTrack = vAsset.tracks(withMediaType: .video).first,
+              let aTrack = aAsset.tracks(withMediaType: .audio).first else {
+            throw ProtectError.audioFailed("合流时找不到轨道")
+        }
+        let comp = AVMutableComposition()
+        guard let cv = comp.addMutableTrack(withMediaType: .video,
+                                           preferredTrackID: kCMPersistentTrackID_Invalid),
+              let ca = comp.addMutableTrack(withMediaType: .audio,
+                                           preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw ProtectError.audioFailed("无法建立合成轨道")
+        }
+        try cv.insertTimeRange(CMTimeRange(start: .zero, duration: vAsset.duration),
+                               of: vTrack, at: .zero)
+        try ca.insertTimeRange(CMTimeRange(start: .zero, duration: aAsset.duration),
+                               of: aTrack, at: .zero)
+
+        guard let exporter = AVAssetExportSession(asset: comp,
+                                                 presetName: AVAssetExportPresetPassthrough) else {
+            throw ProtectError.audioFailed("无法建立合流会话")
+        }
+        try? FileManager.default.removeItem(at: output)
+        exporter.outputURL = output
+        exporter.outputFileType = .mp4
+        let sem = DispatchSemaphore(value: 0)
+        exporter.exportAsynchronously { sem.signal() }
+        sem.wait()
+        guard exporter.status == .completed else {
+            throw ProtectError.audioFailed(exporter.error?.localizedDescription ?? "合流失败")
+        }
     }
 
     /// 直通拷贝（基准对照）

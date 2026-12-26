@@ -1,0 +1,6 @@
+Target dependency graph (3 targets)
+Target 'PixelVeil-product' in project 'PixelVeil'
+➜ Explicit dependency on target 'PixelVeilCore' in project 'PixelVeil'
+Target 'PixelVeilCore' in project 'PixelVeil'
+➜ Explicit dependency on target 'PixelVeil_PixelVeilCore' in project 'PixelVeil'
+Target 'PixelVeil_PixelVeilCore' in project 'PixelVeil' (no dependencies)

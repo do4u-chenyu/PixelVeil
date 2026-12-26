@@ -342,9 +342,65 @@ public enum SelfTest {
         }
     }
 
+    /// 音轨：超块内小片搬移必须逐样本可逆，且两次实例化结果一致（确定性）
+    public static func runAudioCheck() -> SelfTestResult {
+        let channels = 2
+        let chunk = 1024
+        let superChunks = 4              // 自检用小超块（4 × 1024 帧）省时间
+        let frames = superChunks * chunk * 2 + 777   // 2 个超块 + 一个尾巴
+        let payload = String(repeating: "A", count: 52)
+        var src = [Int16](repeating: 0, count: frames * channels)
+        let raw = randomBytes(frames * channels * 2)
+        for i in 0..<src.count { src[i] = Int16(bitPattern: UInt16(raw[i * 2]) << 8 | UInt16(raw[i * 2 + 1])) }
+
+        let enc = AudioMasker(payload: payload, channels: channels,
+                              blockFrames: chunk, superChunks: superChunks)
+        let dec = AudioMasker(payload: payload, channels: channels,
+                              blockFrames: chunk, superChunks: superChunks)
+        // 分两半喂，验证跨缓冲的块边界一致
+        let half = (frames / 2) * channels
+        var masked: [Int16] = []
+        masked += enc.process(Array(src[0..<half]), inverse: false)
+        masked += enc.process(Array(src[half...]), inverse: false)
+        masked += enc.flush()
+
+        var back: [Int16] = []
+        back += dec.process(Array(masked[0..<half]), inverse: true)
+        back += dec.process(Array(masked[half...]), inverse: true)
+        back += dec.flush()
+
+        // 确定性：另一个实例重跑一遍，输出要一致
+        let enc2 = AudioMasker(payload: payload, channels: channels,
+                               blockFrames: chunk, superChunks: superChunks)
+        var masked2: [Int16] = []
+        masked2 += enc2.process(src, inverse: false)
+        masked2 += enc2.flush()
+
+        let sameLen = back.count == src.count && masked.count == src.count
+        let diff = sameLen ? maxDiffI16(src, back) : 9999
+        let deterministic = masked2 == masked
+        // 打散后必须和原文不同，否则等于没混淆
+        let changed = sameLen ? maxDiffI16(src, masked) : 0
+        let ok = sameLen && diff == 0 && deterministic && changed > 1000
+        return SelfTestResult(
+            title: "音轨小片搬移可逆",
+            passed: ok,
+            detail: "\(frames) 帧 × \(channels) 声道 · 往返 max|err|=\(diff) · 确定性 \(deterministic ? "一致" : "不一致") · 打散幅度 \(changed)")
+    }
+
+    static func maxDiffI16(_ a: [Int16], _ b: [Int16]) -> Int {
+        var m = 0
+        for i in 0..<min(a.count, b.count) {
+            let d = abs(Int(a[i]) - Int(b[i]))
+            if d > m { m = d }
+        }
+        return m
+    }
+
     /// 摘要：跑全部自检
     public static func runAll() -> [SelfTestResult] {
-        [runVectorCheck(), runPixelGolden(), runRoundTrip(), runEpochCheck(), runKeyCheck()]
+        [runVectorCheck(), runPixelGolden(), runRoundTrip(), runEpochCheck(),
+         runKeyCheck(), runAudioCheck()]
     }
 
     // MARK: - 工具

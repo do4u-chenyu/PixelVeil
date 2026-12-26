@@ -8,6 +8,7 @@ struct PixelVeilApp: App {
         // 便于 build_dmg.sh / CI 直接跑：PixelVeil --selftest
         let argv = CommandLine.arguments
         if argv.count >= 2, argv[1] == "--convert" { Self.runConvert(argv) }
+        if argv.count >= 2, argv[1] == "--audiounmask" { Self.runAudioUnmask(argv) }
         if CommandLine.arguments.contains("--selftest") {
             let results = SelfTest.runAll()
             var failed = 0
@@ -44,6 +45,53 @@ struct PixelVeilApp: App {
                let t = String(data: d, encoding: .utf8) {
                 print(t)
             }
+            exit(0)
+        } catch {
+            FileHandle.standardError.write(Data("错误: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
+
+    /// 调试用：把混淆片里的音轨还原成 WAV，用来核对音轨往返
+    static func runAudioUnmask(_ args: [String]) -> Never {
+        guard args.count >= 5 else {
+            FileHandle.standardError.write(Data("用法: PixelVeil --audiounmask <in.mp4> <out.wav> <PAYLOAD52>\n".utf8))
+            exit(2)
+        }
+        do {
+            let pcm = try AudioDecode.decodeAll(url: URL(fileURLWithPath: args[2]))
+            let ch = pcm.channels
+            let startBlock = args.count >= 6 ? (Int(args[5]) ?? 0) : 0
+            let masker = AudioMasker(payload: args[4], channels: ch, startBlock: startBlock)
+            var restored = masker.process(pcm.samples, inverse: true)
+            restored.append(contentsOf: masker.flush())
+            let frames = restored.count / ch
+            guard frames > 0,
+                  let fmt = AVAudioFormat(commonFormat: .pcmFormatInt16,
+                                          sampleRate: pcm.sampleRate,
+                                          channels: AVAudioChannelCount(ch),
+                                          interleaved: true) else {
+                throw NSError(domain: "PixelVeil", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "无法建立音频格式"])
+            }
+            let dstURL = URL(fileURLWithPath: args[3])
+            try? FileManager.default.removeItem(at: dstURL)
+            let file = try AVAudioFile(forWriting: dstURL, settings: fmt.settings)
+            // 写入必须用文件的 processingFormat（float32 去交织），否则 CoreAudio 报 -50
+            let outFmt = file.processingFormat
+            guard let buf = AVAudioPCMBuffer(pcmFormat: outFmt,
+                                             frameCapacity: AVAudioFrameCount(frames)) else {
+                throw NSError(domain: "PixelVeil", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "无法建立音频缓冲"])
+            }
+            buf.frameLength = AVAudioFrameCount(frames)
+            if let dst = buf.floatChannelData {
+                for c in 0..<ch {
+                    for i in 0..<frames { dst[c][i] = Float(restored[i * ch + c]) / 32767.0 }
+                }
+            }
+            try file.write(from: buf)
+            print("{\"unmasked\":true,\"channels\":\(ch),\"frames\":\(frames)}")
             exit(0)
         } catch {
             FileHandle.standardError.write(Data("错误: \(error.localizedDescription)\n".utf8))
