@@ -9,6 +9,7 @@ struct PixelVeilApp: App {
         let argv = CommandLine.arguments
         if argv.count >= 2, argv[1] == "--convert" { Self.runConvert(argv) }
         if argv.count >= 2, argv[1] == "--audiounmask" { Self.runAudioUnmask(argv) }
+        if argv.count >= 2, argv[1] == "--reveal" { Self.runReveal(argv) }
         if CommandLine.arguments.contains("--selftest") {
             let results = SelfTest.runAll()
             var failed = 0
@@ -45,6 +46,26 @@ struct PixelVeilApp: App {
                let t = String(data: d, encoding: .utf8) {
                 print(t)
             }
+            exit(0)
+        } catch {
+            FileHandle.standardError.write(Data("错误: \(error.localizedDescription)\n".utf8))
+            exit(1)
+        }
+    }
+
+    /// 诊断：把混淆片视频轨还原成明文 mp4（不处理音轨）
+    static func runReveal(_ args: [String]) -> Never {
+        guard args.count >= 5 else {
+            FileHandle.standardError.write(
+                Data("用法: PixelVeil --reveal <in.mp4> <out.mp4> <PAYLOAD52>\n".utf8))
+            exit(2)
+        }
+        do {
+            let frames = try RevealEngine.reveal(
+                input: URL(fileURLWithPath: args[2]),
+                output: URL(fileURLWithPath: args[3]),
+                payload: args[4])
+            print("{\"revealed\":true,\"frames\":\(frames)}")
             exit(0)
         } catch {
             FileHandle.standardError.write(Data("错误: \(error.localizedDescription)\n".utf8))

@@ -134,7 +134,7 @@ final class ProtectEngine {
         let meta = AVMutableMetadataItem()
         meta.keySpace = .quickTimeMetadata
         meta.key = "com.pixelveil.info" as NSString
-        let metaJSON = "{\"version\":\"1.1\",\"blockSize\":" + String(tiling.blockSize)
+        let metaJSON = "{\"version\":\"1.2.1\",\"blockSize\":" + String(tiling.blockSize)
             + ",\"epochLen\":" + String(Tiling.epochLen)
             + ",\"width\":" + String(w) + ",\"height\":" + String(h)
             + ",\"tilingMode\":\"square+rect\",\"pose\":\"d4/d2\""
@@ -169,6 +169,13 @@ final class ProtectEngine {
         var paramsEpoch = -1
         var frames = 0
 
+        // 失败兜底：任何异常路径都清掉临时文件，不留 0 字节残骸
+        defer {
+            try? FileManager.default.removeItem(at: videoTemp)
+            try? FileManager.default.removeItem(at: output.deletingPathExtension()
+                .appendingPathExtension("pv-audio.m4a"))
+        }
+
         while let sample = trackOut.copyNextSampleBuffer() {
             if isCancelled {
                 reader.cancelReading()
@@ -198,6 +205,20 @@ final class ProtectEngine {
             CVPixelBufferUnlockBaseAddress(pb, [])
             CVPixelBufferUnlockBaseAddress(srcBuffer, .readOnly)
 
+            // 背压：编码器忙就等，绝不在 readyForMoreMediaData = NO 时 append
+            // （否则 AVFoundation 抛未捕获的 NSInternalInconsistencyException，进程直接 SIGABRT）
+            while !input.isReadyForMoreMediaData {
+                if isCancelled {
+                    reader.cancelReading()
+                    writer.cancelWriting()
+                    throw ProtectError.writerFailed("已取消")
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+            guard writer.status == .writing else {
+                throw ProtectError.writerFailed(
+                    "写入器已停止：\(writer.error?.localizedDescription ?? "未知原因")")
+            }
             if !adaptor.append(pb, withPresentationTime: pts) {
                 throw ProtectError.writerFailed(writer.error?.localizedDescription ?? "append 失败")
             }
@@ -291,16 +312,6 @@ final class ProtectEngine {
 
             let masker = AudioMasker(payload: payload, channels: channels, blockFrames: chunk)
             var emitted = 0
-            // 调试：PV_AUDIODUMP=<path> 把编码侧读到的原始 PCM 落盘，用于核对解码路径
-            var dumpHandle: FileHandle?
-            if let path = ProcessInfo.processInfo.environment["PV_AUDIODUMP"] {
-                FileManager.default.createFile(atPath: path, contents: nil)
-                dumpHandle = FileHandle(forWritingAtPath: path)
-            }
-            func dump(_ samples: [Int16]) {
-                guard let h = dumpHandle, !samples.isEmpty else { return }
-                h.write(Data(bytes: samples, count: samples.count * 2))
-            }
 
             func append(_ samples: [Int16]) throws {
                 let frames = samples.count / channels
@@ -348,12 +359,10 @@ final class ProtectEngine {
                 if isCancelled() { throw ProtectError.writerFailed("已取消") }
                 guard let chunkSamples = decoder.next() else { break }
                 if chunkSamples.isEmpty { continue }
-                dump(chunkSamples)
                 let masked = masker.process(chunkSamples, inverse: false)
                 try append(masked)
                 emitted += masked.count / channels
             }
-            try? dumpHandle?.close()
             let tail = masker.flush()
             try append(tail)
             emitted += tail.count / channels

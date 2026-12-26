@@ -37,5 +37,10 @@
     "index-unit-output-path" : "/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealController.o",
     "llvm-bc" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealController.bc",
     "object" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealController.o"
+  },
+  "/Users/youri/github-ftlife/PixelVeil/Sources/PixelVeil/RevealEngine.swift" : {
+    "index-unit-output-path" : "/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealEngine.o",
+    "llvm-bc" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealEngine.bc",
+    "object" : "/Users/youri/github-ftlife/PixelVeil/.build/out/Intermediates.noindex/PixelVeil.build/Release/PixelVeil-p.build/Objects-normal/arm64/RevealEngine.o"
   }
 }

@@ -5,11 +5,11 @@
       "name" : "PixelVeil",
       "path" : "/Users/youri/github-ftlife/PixelVeil",
       "projects" : [
-        "34d8d0dc3fd40d206bafb94ecb837d1ab4e0162936bcbcf1457abce26f9b8916",
+        "3cab7151a38b6b4188da19bdcfebaf2fd97e0d27a06f790148ee076f28f8be15",
         "4dc1226c8bf9d77744906f339315e18c330d014ccab4133288e51a1ed9991a61"
       ]
     },
-    "signature" : "4b121ecdea3a1261863f775d3d4aae28c668dc2182580d7c7cfb96dca43ed953",
+    "signature" : "085170275a38f0a650870c1e628e23420b9cf5594151cfc8be646991d216173a",
     "type" : "workspace"
   },
   {
@@ -245,6 +245,14 @@
                 "path" : "RevealController.swift",
                 "sourceTree" : "<group>",
                 "type" : "file"
+              },
+              {
+                "fileType" : "sourcecode.swift",
+                "guid" : "PACKAGE:pixelveil::MAINGROUP::REF_2::REF_6",
+                "name" : "RevealEngine.swift",
+                "path" : "RevealEngine.swift",
+                "sourceTree" : "<group>",
+                "type" : "file"
               }
             ],
             "guid" : "PACKAGE:pixelveil::MAINGROUP::REF_2",
@@ -317,6 +325,14 @@
                 "guid" : "PACKAGE:pixelveil::MAINGROUP::REF_4::REF_5",
                 "name" : "RevealController.swift",
                 "path" : "RevealController.swift",
+                "sourceTree" : "<group>",
+                "type" : "file"
+              },
+              {
+                "fileType" : "sourcecode.swift",
+                "guid" : "PACKAGE:pixelveil::MAINGROUP::REF_4::REF_6",
+                "name" : "RevealEngine.swift",
+                "path" : "RevealEngine.swift",
                 "sourceTree" : "<group>",
                 "type" : "file"
               }
@@ -479,9 +495,9 @@
       "projectIsPackage" : "true",
       "projectName" : "PixelVeil",
       "targets" : [
-        "f2aa279ad2664147def18c38fa5ce3c0ff24edd4304b6e5f5f3042a965cc1ce5",
+        "1cf8e4d33c0bcd80275be2386f9bceb350441fc974040b42fc60c0647147e9f9",
         "83f85c4d212756293a9ab6c5bc9cfeb24d7a5b2aa94f886f0087aa7c653a5e68",
-        "8bff1edd5a36af5fd3a96843e5807dbbf5e5854650c4b0b0932a5f225d739919",
+        "6859c8040c2e188bffe31fbbdf1bec3224e1a07103424a10ac601181bb5c9abe",
         "49c879190bd852dc3fce4b0e3f613e8057ba8e3d1b2eb4656f968e3ca1c64ee8",
         "6190f9ac0decb9616f6630a20737edbe9acc81b6bac1a10c7572ae8ea510bbc0",
         "b1c6a62abd8644ed09abcf0c726689245bc8821dbc949e329d930f5aa1bb8655",
@@ -489,7 +505,7 @@
         "5e1e572730cceb9f1c9b385abb531f7be157921583fe55bd364580af9bae096f"
       ]
     },
-    "signature" : "34d8d0dc3fd40d206bafb94ecb837d1ab4e0162936bcbcf1457abce26f9b8916",
+    "signature" : "3cab7151a38b6b4188da19bdcfebaf2fd97e0d27a06f790148ee076f28f8be15",
     "type" : "project"
   },
   {
@@ -647,6 +663,15 @@
 
               ],
               "removeHeadersOnCopy" : "false"
+            },
+            {
+              "codeSignOnCopy" : "false",
+              "fileReference" : "PACKAGE:pixelveil::MAINGROUP::REF_2::REF_6",
+              "guid" : "PACKAGE-PRODUCT:pixelveil_PixelVeil.PixelVeil::BUILDPHASE_0::6",
+              "platformFilters" : [
+
+              ],
+              "removeHeadersOnCopy" : "false"
             }
           ],
           "guid" : "PACKAGE-PRODUCT:pixelveil_PixelVeil.PixelVeil::BUILDPHASE_0",
@@ -690,7 +715,7 @@
       "productTypeIdentifier" : "com.apple.product-type.tool",
       "type" : "standard"
     },
-    "signature" : "f2aa279ad2664147def18c38fa5ce3c0ff24edd4304b6e5f5f3042a965cc1ce5",
+    "signature" : "1cf8e4d33c0bcd80275be2386f9bceb350441fc974040b42fc60c0647147e9f9",
     "type" : "target"
   },
   {
@@ -1035,6 +1060,15 @@
 
               ],
               "removeHeadersOnCopy" : "false"
+            },
+            {
+              "codeSignOnCopy" : "false",
+              "fileReference" : "PACKAGE:pixelveil::MAINGROUP::REF_4::REF_6",
+              "guid" : "PACKAGE-TARGET:PixelVeil--6190F8CE86A46865-testable::BUILDPHASE_0::6",
+              "platformFilters" : [
+
+              ],
+              "removeHeadersOnCopy" : "false"
             }
           ],
           "guid" : "PACKAGE-TARGET:PixelVeil--6190F8CE86A46865-testable::BUILDPHASE_0",
@@ -1065,7 +1099,7 @@
       "productTypeIdentifier" : "org.swift.product-type.common.object",
       "type" : "standard"
     },
-    "signature" : "8bff1edd5a36af5fd3a96843e5807dbbf5e5854650c4b0b0932a5f225d739919",
+    "signature" : "6859c8040c2e188bffe31fbbdf1bec3224e1a07103424a10ac601181bb5c9abe",
     "type" : "target"
   },
   {
