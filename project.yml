@@ -1,0 +1,60 @@
+name: PixelVeilIOS
+options:
+  bundleIdPrefix: com.pixelveil
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  xcodeVersion: "14.3"
+packages:
+  PixelVeil:
+    path: .
+targets:
+  PixelVeil:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/PixelVeilIOS
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: PixelVeil
+        product: PixelVeilKit
+    info:
+      path: Sources/PixelVeilIOS/Info.plist
+      properties:
+        CFBundleDisplayName: PixelVeil
+        CFBundleShortVersionString: "1.3.0"
+        CFBundleVersion: "2"
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIApplicationSupportsIndirectInputEvents: true
+        ITSAppUsesNonExemptEncryption: false
+        NSHumanReadableCopyright: "PixelVeil — 像素分块置乱（非加密）"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pixelveil.ios
+        PRODUCT_NAME: PixelVeil
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: "1.3.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "5.8"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_BITCODE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

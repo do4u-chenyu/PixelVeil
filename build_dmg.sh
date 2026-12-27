@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="PixelVeil"
 BUNDLE_ID="com.pixelveil.app"
-VERSION="1.2.1"
+VERSION="1.3.0"
 BUILD="1"
 DIST="dist"
 APP="$DIST/$APP_NAME.app"

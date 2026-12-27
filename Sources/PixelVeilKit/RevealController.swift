@@ -5,8 +5,8 @@ import PixelVeilCore
 
 /// 播放端：先解码到内存，逐帧在内存里还原，再交给 AVSampleBufferDisplayLayer 渲染。
 /// 明文帧不落盘。
-final class RevealController: ObservableObject {
-    enum State: String {
+public final class RevealController: ObservableObject {
+    public enum State: String {
         case idle = "待载入"
         case loading = "加载中"
         case playing = "播放中"
@@ -15,13 +15,13 @@ final class RevealController: ObservableObject {
         case failed = "出错"
     }
 
-    @Published var state: State = .idle
-    @Published var message: String = "选择一个混淆视频并输入密钥"
-    @Published var progress: Double = 0
-    @Published var frames: Int = 0
-    @Published var info: String = ""
+    @Published public var state: State = .idle
+    @Published public var message: String = "选择一个混淆视频并输入密钥"
+    @Published public var progress: Double = 0
+    @Published public var frames: Int = 0
+    @Published public var info: String = ""
 
-    let displayLayer = AVSampleBufferDisplayLayer()
+    public let displayLayer = AVSampleBufferDisplayLayer()
     private var timebase: CMTimebase?
 
     // 音轨：解码后先在内存里还原，再交给 AVAudioEngine；明文音频同样不落盘
@@ -30,7 +30,7 @@ final class RevealController: ObservableObject {
     private var audioBuffer: AVAudioPCMBuffer?
     private var audioAttached = false
     private var audioStarted = false
-    @Published var audioInfo: String = "无音轨"
+    @Published public var audioInfo: String = "无音轨"
 
     private let queue = DispatchQueue(label: "pixelveil.reveal", qos: .userInitiated)
     private var reader: AVAssetReader?
@@ -42,7 +42,7 @@ final class RevealController: ObservableObject {
     private var paused = false
     private var firstPTS: CMTime = .invalid
 
-    init() {
+    public init() {
         displayLayer.videoGravity = .resizeAspect
         var tb: CMTimebase?
         if CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault,
@@ -56,7 +56,7 @@ final class RevealController: ObservableObject {
 
     // MARK: - 打开
 
-    func open(url: URL, keyText: String, position: Int = 0) {
+    public func open(url: URL, keyText: String, position: Int = 0) {
         stop()
         state = .loading
         message = "正在准备…"
@@ -237,6 +237,12 @@ final class RevealController: ObservableObject {
         else { audioEngine.attach(audioNode) }
         audioEngine.connect(audioNode, to: audioEngine.mainMixerNode, format: outFmt)
         audioAttached = true
+        #if os(iOS)
+        // iOS 必须先把音频会话切到 .playback 并激活，AVAudioEngine 才能出声（静音键打开时也播）
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setActive(true)
+        #endif
         if !audioEngine.isRunning { try? audioEngine.start() }
         audioInfo = "音轨已还原 · \(Int(sr.rounded())) Hz · \(ch) 声道 · \(frames) 帧"
     }
@@ -339,6 +345,9 @@ final class RevealController: ObservableObject {
         audioNode.stop()
         audioStarted = false
         audioBuffer = nil
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
         state = .idle
         if let tb = timebase { CMTimebaseSetRate(tb, rate: 0) }
     }
