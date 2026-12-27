@@ -1,11 +1,11 @@
-#if os(macOS)
 import AVFoundation
 import SwiftUI
 import PixelVeilCore
 import PixelVeilKit
 
 /// macOS 入口。iOS / iPadOS 入口在 Sources/PixelVeilIOS/PixelVeilIOSApp.swift。
-/// （整个文件用 #if os(macOS) 包住：新版 Xcode 构建 iOS 时也会为 iOS 编译 SwiftPM 的可执行 target。）
+/// 新版 Xcode 构建 iOS 工程时也会为 iOS 编译 SwiftPM 的 PixelVeil 可执行 target，
+/// 所以这里不整文件屏蔽，只按平台选择 Scene（iOS 上没有 defaultSize）。
 @main
 struct PixelVeilApp: App {
     init() {
@@ -14,10 +14,15 @@ struct PixelVeilApp: App {
     }
 
     var body: some Scene {
+        #if os(macOS)
         WindowGroup("PixelVeil") {
             ContentView()
         }
         .defaultSize(width: 940, height: 660)
+        #else
+        WindowGroup("PixelVeil") {
+            ContentView()
+        }
+        #endif
     }
 }
-#endif

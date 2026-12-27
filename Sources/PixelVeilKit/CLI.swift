@@ -249,21 +249,9 @@ public enum PixelVeilCLI {
             }
             let dstURL = URL(fileURLWithPath: args[1])
             try? FileManager.default.removeItem(at: dstURL)
-            let file = try AVAudioFile(forWriting: dstURL, settings: fmt.settings)
-            // 写入必须用文件的 processingFormat（float32 去交织），否则 CoreAudio 报 -50
-            let outFmt = file.processingFormat
-            guard let buf = AVAudioPCMBuffer(pcmFormat: outFmt,
-                                             frameCapacity: AVAudioFrameCount(frames)) else {
-                throw NSError(domain: "PixelVeil", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "无法建立音频缓冲"])
-            }
-            buf.frameLength = AVAudioFrameCount(frames)
-            if let dst = buf.floatChannelData {
-                for c in 0..<ch {
-                    for i in 0..<frames { dst[c][i] = Float(restored[i * ch + c]) / 32767.0 }
-                }
-            }
-            try file.write(from: buf)
+            // 写 WAV 放进独立函数：AVAudioFile 在析构时才回填文件头长度，必须让它先释放再 exit
+            try writeWAV(restored: restored, channels: ch, sampleRate: pcm.sampleRate,
+                         frames: frames, format: fmt, to: dstURL)
             print("{\"unmasked\":true,\"channels\":\(ch),\"frames\":\(frames)}")
             fflush(stdout)
             exit(0)
@@ -272,6 +260,26 @@ public enum PixelVeilCLI {
             fflush(stdout)
             exit(1)
         }
+    }
+
+    /// 把还原出的 Int16 交织 PCM 写成 WAV。函数返回时 AVAudioFile 释放，文件头长度才会被回填。
+    private static func writeWAV(restored: [Int16], channels ch: Int, sampleRate: Double,
+                                 frames: Int, format: AVAudioFormat, to dstURL: URL) throws {
+        let file = try AVAudioFile(forWriting: dstURL, settings: format.settings)
+        // 写入必须用文件的 processingFormat（float32 去交织），否则 CoreAudio 报 -50
+        let outFmt = file.processingFormat
+        guard let buf = AVAudioPCMBuffer(pcmFormat: outFmt,
+                                         frameCapacity: AVAudioFrameCount(frames)) else {
+            throw NSError(domain: "PixelVeil", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "无法建立音频缓冲"])
+        }
+        buf.frameLength = AVAudioFrameCount(frames)
+        if let dst = buf.floatChannelData {
+            for c in 0..<ch {
+                for i in 0..<frames { dst[c][i] = Float(restored[i * ch + c]) / 32767.0 }
+            }
+        }
+        try file.write(from: buf)
     }
 
     private static func inverse(src: CVPixelBuffer, dst: CVPixelBuffer, params: FrameParams) {
