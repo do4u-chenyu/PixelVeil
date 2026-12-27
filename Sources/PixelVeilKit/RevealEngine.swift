@@ -38,14 +38,17 @@ enum RevealEngine {
         let fps = max(track.nominalFrameRate, 1)
         // 诊断工具：高质量重编码，避免还原侧再叠一层压缩损伤干扰测量
         let scaledBitrate = max(2_000_000, Int(Double(w) * Double(h) * Double(fps) * 0.12))
-        let compression: [String: Any] = [
+        var compression: [String: Any] = [
             AVVideoAverageBitRateKey: scaledBitrate,
-            AVVideoQualityKey: 0.85,
             AVVideoMaxKeyFrameIntervalKey: Tiling.epochLen,
             AVVideoAllowFrameReorderingKey: false,
             AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
             AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
         ]
+        #if os(macOS)
+        // iOS 的 avc1 编码器不支持 AVVideoQualityKey（会抛异常崩溃），只在 macOS 上加
+        compression[AVVideoQualityKey] = 0.85
+        #endif
         let writerSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: w,

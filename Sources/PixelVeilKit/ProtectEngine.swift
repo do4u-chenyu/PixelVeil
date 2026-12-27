@@ -4,19 +4,19 @@ import Foundation
 import PixelVeilCore
 
 /// 保护（混淆）任务
-struct ProtectReport {
-    var frameCount: Int
-    var width: Int
-    var height: Int
-    var blockSize: Int
-    var blockCount: Int
-    var groupSummary: String
-    var outputBytes: Int
-    var audioSummary: String
-    var notes: [String]
+public struct ProtectReport {
+    public var frameCount: Int
+    public var width: Int
+    public var height: Int
+    public var blockSize: Int
+    public var blockCount: Int
+    public var groupSummary: String
+    public var outputBytes: Int
+    public var audioSummary: String
+    public var notes: [String]
 }
 
-enum ProtectError: LocalizedError {
+public enum ProtectError: LocalizedError {
     case noVideoTrack
     case oddSize(Int, Int)
     case readerFailed(String)
@@ -24,7 +24,7 @@ enum ProtectError: LocalizedError {
     case poolUnavailable
     case audioFailed(String)
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .noVideoTrack: return "这个文件里没有视频轨"
         case .oddSize(let w, let h): return "分辨率 \(w)×\(h) 含奇数边，YUV 4:2:0 无法对齐"
@@ -36,13 +36,15 @@ enum ProtectError: LocalizedError {
     }
 }
 
-final class ProtectEngine {
+public final class ProtectEngine {
     private(set) var isCancelled = false
 
-    func cancel() { isCancelled = true }
+    public init() {}
+
+    public func cancel() { isCancelled = true }
 
     /// 阻塞执行，调用方放到后台队列。progress 回调在后台线程。
-    func run(input: URL, output: URL, payload: String,
+    public func run(input: URL, output: URL, payload: String,
              forcedBlockSize: Int?,
              progress: (Double, String) -> Void) throws -> ProtectReport {
 
@@ -108,20 +110,26 @@ final class ProtectEngine {
         let scaledBitrate = max(2_000_000, Int(Double(w) * Double(h) * Double(fps) * 0.12))
         var compression: [String: Any] = [
             AVVideoAverageBitRateKey: scaledBitrate,
-            AVVideoQualityKey: 0.75,                          // 恒定质量优先
             AVVideoMaxKeyFrameIntervalKey: Tiling.epochLen,   // GOP = 100
             AVVideoAllowFrameReorderingKey: false,            // 禁 B 帧
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
             AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
         ]
-        var encodeDesc = "cq0.75"
-        // 调试钩子：PV_BITRATE 强制纯码率模式；PV_QUALITY 覆盖质量（≤0 移除）
+        var encodeDesc = "abr-scaled"
+        #if os(macOS)
+        // 恒定质量优先（码率随内容自适应）。iOS 的 AVAssetWriter 对 avc1 不支持 Quality 属性
+        // （传入会抛 NSInvalidArgumentException），所以 iOS 只用上面的缩放码率。
+        compression[AVVideoQualityKey] = 0.75
+        encodeDesc = "cq0.75"
+        #endif
+        // 调试钩子：PV_BITRATE 强制纯码率模式；PV_QUALITY 覆盖质量（≤0 移除，仅 macOS）
         if let b = Int(ProcessInfo.processInfo.environment["PV_BITRATE"] ?? "") {
             compression[AVVideoAverageBitRateKey] = b
             compression.removeValue(forKey: AVVideoQualityKey)
             encodeDesc = "abr\(b)"
         }
+        #if os(macOS)
         if let q = Float(ProcessInfo.processInfo.environment["PV_QUALITY"] ?? "") {
             if q > 0 {
                 compression[AVVideoQualityKey] = q
@@ -131,6 +139,7 @@ final class ProtectEngine {
                 encodeDesc = "abr"
             }
         }
+        #endif
         let writerSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: w,
@@ -156,7 +165,7 @@ final class ProtectEngine {
         let meta = AVMutableMetadataItem()
         meta.keySpace = .quickTimeMetadata
         meta.key = "com.pixelveil.info" as NSString
-        let metaJSON = "{\"version\":\"1.2.2\",\"blockSize\":" + String(tiling.blockSize)
+        let metaJSON = "{\"version\":\"1.3.0\",\"blockSize\":" + String(tiling.blockSize)
             + ",\"epochLen\":" + String(Tiling.epochLen)
             + ",\"width\":" + String(w) + ",\"height\":" + String(h)
             + ",\"tilingMode\":\"square+rect\",\"pose\":\"d4/d2\""
