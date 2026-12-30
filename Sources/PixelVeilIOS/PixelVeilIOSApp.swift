@@ -20,10 +20,14 @@ struct PixelVeilIOSApp: App {
         WindowGroup {
             ContentView()
                 .sheet(isPresented: $showingLaunchPicker) {
-                    LaunchModePicker(selected: self.$showingLaunchPicker)
+                    let picker = LaunchModePicker(selected: self.$showingLaunchPicker)
                         .presentationDetents([.large])
-                        .presentationBackgroundInteraction(.enabled)
                         .interactiveDismissDisabled(true)
+                    if #available(iOS 16.4, *) {
+                        picker.presentationBackgroundInteraction(.enabled)
+                    } else {
+                        picker
+                    }
                 }
                 .onAppear {
                     // 首次启动或用户清除设置时显示选择器

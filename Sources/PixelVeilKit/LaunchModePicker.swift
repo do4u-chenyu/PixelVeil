@@ -1,12 +1,16 @@
 import SwiftUI
 
 /// 首次启动 / 模式切换页面：选择「视频保护」或「播放还原」。
-struct LaunchModePicker: View {
+public struct LaunchModePicker: View {
 
     @Binding var selected: Bool        // true = protect, false = reveal; dismissed when set
     @Environment(\.dismiss) private var dismiss
 
-    var body: some View {
+    public init(selected: Binding<Bool>) {
+        _selected = selected
+    }
+
+    public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 

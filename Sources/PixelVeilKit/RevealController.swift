@@ -73,7 +73,7 @@ public final class RevealController: ObservableObject {
         message = "正在准备…"
         progress = 0
         frames = 0
-        currentFrame = 0
+        currentFrame = position
         totalFrames = 0
         self.currentURL = url
 
@@ -100,12 +100,12 @@ public final class RevealController: ObservableObject {
                 guard w % 2 == 0, h % 2 == 0 else { throw ProtectError.oddSize(w, h) }
                 let tiling = try Tiling(width: w, height: h)
                 self.tiling = tiling
-                self.estimatedFPS = max(Double(track.nominalFrameRate), 1)
                 // 估算总帧数（asset.duration * fps），用于进度条显示
                 let duration = asset.duration.seconds
-                let fps = track.nominalFrameRate
+                let fps = max(Double(track.nominalFrameRate), 1)
                 DispatchQueue.main.async { [weak self] in
-                    self?.totalFrames = max(1, Int(duration * Double(fps)))
+                    self?.estimatedFPS = fps
+                    self?.totalFrames = max(1, Int(duration * fps))
                 }
 
                 let reader = try AVAssetReader(asset: asset)
@@ -195,7 +195,7 @@ public final class RevealController: ObservableObject {
                 firstPTS = pts
                 if let tb = timebase {
                     CMTimebaseSetTime(tb, time: pts)
-                    CMTimebaseSetRate(tb, rate: 1)
+                    CMTimebaseSetRate(tb, rate: self.playbackRate)
                 }
                 startAudio()
             }
@@ -231,7 +231,7 @@ public final class RevealController: ObservableObject {
     private func prepareAudio(url: URL, deriv: KeyDerivation) {
         audioBuffer = nil
         audioStarted = false
-        audioInfo = "无音轨"
+        DispatchQueue.main.async { self.audioInfo = "无音轨" }
 
         guard let pcm = try? AudioDecode.decodeAll(url: url), pcm.frames > 0 else { return }
         let ch = pcm.channels
@@ -268,7 +268,8 @@ public final class RevealController: ObservableObject {
         try? session.setActive(true)
         #endif
         if !audioEngine.isRunning { try? audioEngine.start() }
-        audioInfo = "音轨已还原 · \(Int(sr.rounded())) Hz · \(ch) 声道 · \(frames) 帧"
+        let info = "音轨已还原 · \(Int(sr.rounded())) Hz · \(ch) 声道 · \(frames) 帧"
+        DispatchQueue.main.async { self.audioInfo = info }
     }
 
     private func startAudio() {
@@ -354,17 +355,14 @@ public final class RevealController: ObservableObject {
         CMTimebaseSetRate(tb, rate: playbackRate)
     }
 
-    /// 线性跳转到指定帧号：停当前流 → stop → 用相同 URL/key 重新 open(position:)。
-    /// 前几个 epoch 参数可能与原片不匹配，后续快速收敛。
+    /// 线性跳转到指定帧号：停当前流 → 用相同 URL/key 重新 open(position:)。
+    /// 必须在主线程调用（open 会更新 @Published 状态）；重活由 open 内部派发到 queue。
     public func seek(toFrame frame: Int) {
-        guard frame >= 0 && frame <= totalFrames,
+        guard frame >= 0, frame <= totalFrames,
               let url = currentURL, !keyText.isEmpty else { return }
-        running = false
-        queue.async { [weak self] in
-            self?.stop()
-            DispatchQueue.main.async { self?.state = .loading }
-            self?.open(url: url, keyText: self?.keyText ?? "", position: frame)
-        }
+        let key = keyText
+        stop()
+        open(url: url, keyText: key, position: frame)
     }
 
     // MARK: - 控制

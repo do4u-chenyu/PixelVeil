@@ -9,9 +9,16 @@ DERIVED="build/dd_dev"
 APP="$DERIVED/Build/Products/Release-iphoneos/PixelVeil.app"
 
 echo "==> 构建 arm64 Release（未签名）"
-xcodebuild -project PixelVeilIOS.xcodeproj -scheme PixelVeil -configuration Release \
+# 用显式共享 scheme PixelVeilIOS：自动生成的 target scheme 与 SPM 产品 scheme 同名（PixelVeil），
+# 直接 -scheme PixelVeil 会随机解析到只编库不编 App 的包 scheme。
+if ! xcodebuild -project PixelVeilIOS.xcodeproj -scheme PixelVeilIOS -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' \
-  -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tail -5
+  -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build \
+  > build/ipa_build.log 2>&1; then
+  tail -40 build/ipa_build.log
+  exit 1
+fi
+tail -5 build/ipa_build.log
 
 STAGE="build/ipa_stage"
 rm -rf "$STAGE" "build/PixelVeil-${VERSION}-unsigned.ipa"

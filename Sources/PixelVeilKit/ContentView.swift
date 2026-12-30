@@ -13,8 +13,13 @@ public struct ContentView: View {
     @State private var tab: Int
 
     public init() {
-        // 调试 / 截图用：PV_TAB=0|1|2 指定启动时所在页签
-        _tab = State(initialValue: Int(ProcessInfo.processInfo.environment["PV_TAB"] ?? "") ?? 0)
+        // 调试 / 截图用：PV_TAB=0|1|2 指定启动时所在页签；否则跟随启动模式设置
+        if let env = Int(ProcessInfo.processInfo.environment["PV_TAB"] ?? "") {
+            _tab = State(initialValue: env)
+        } else {
+            let mode = UserDefaults.standard.string(forKey: "com.pixelveil.starting.tab")
+            _tab = State(initialValue: mode == AppSettings.LaunchMode.reveal.rawValue ? 1 : 0)
+        }
     }
 
     public var body: some View {
@@ -78,7 +83,7 @@ struct SpeedButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text("\(rate)x")
+            Text(verbatim: "\(rate)x")
                 .font(.system(.body, design: .monospaced))
                 .fontWeight(active ? .bold : .regular)
                 .padding(.horizontal, 8).padding(.vertical, 4)
@@ -516,7 +521,7 @@ struct RevealView: View {
         GeometryReader { geo in
             let isWide = (geo.size.width > geo.size.height && sizeClass == .regular) || geo.size.width > 700
             if isWide {
-                HSplitView {
+                HStack(spacing: 0) {
                     ScrollView {
                         VStack(spacing: 20) {
                             iosTitleRow
@@ -636,7 +641,7 @@ struct RevealView: View {
     }
 
     private var iosPlayer: some View {
-        ZoomablePlayer(layer: ctrl.displayLayer, scale: $zoomScale)
+        ZoomablePlayer(scale: $zoomScale, layer: ctrl.displayLayer)
             .onTapGesture { zoomScale = 1.0 }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .frame(maxWidth: .infinity)
@@ -697,28 +702,23 @@ struct RevealView: View {
 #if os(macOS)
     @ViewBuilder
     private var macBody: some View {
-        HSplitView {
-            VStack(spacing: 16) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("播放").font(.title2.bold())
-                    Spacer()
-                    Text(ctrl.state.rawValue).font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 16)
-
-                HStack {
-                    Button("选择文件\u{2026}") { pickFile() }
+                    Button("打开混淆视频…") { pickFile() }
                     Text(openedURL?.lastPathComponent ?? "未选择")
-                        .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(.secondary)
                     Spacer()
+                    Text(ctrl.state.rawValue)
+                        .font(.caption)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.secondary.opacity(0.15)))
                 }
-                .buttonStyle(.bordered)
-                .padding(.horizontal, 16)
 
-                TextField("PV1-…（密钥）", text: $keyText)
+                TextField("PV1-……（密钥）", text: $keyText)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
-                    .padding(.horizontal, 16)
 
                 HStack(spacing: 8) {
                     Button("播放") { startPlayback() }
@@ -729,7 +729,6 @@ struct RevealView: View {
                         .disabled(ctrl.state == .idle)
                 }
                 .buttonStyle(.bordered)
-                .padding(.horizontal, 16)
 
                 HStack(spacing: 6) {
                     ForEach(playbackRatesConstant, id: \.self) { rate in
@@ -738,7 +737,6 @@ struct RevealView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 16)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Slider(value: Binding(
@@ -753,40 +751,28 @@ struct RevealView: View {
                             .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, 16)
 
                 PlayerSurface(layer: ctrl.displayLayer)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .frame(maxWidth: .infinity)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .padding(.horizontal, 16)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(ctrl.message).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text(ctrl.info).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                    }
-                    Text(ctrl.audioInfo).font(.caption).foregroundStyle(.secondary)
-                    Text("解码在内存中完成，明文帧不写入磁盘。混淆视频本身是标准 H.264，任何播放器都能打开（看到的是碎片画面）。")
-                        .font(.caption2).foregroundStyle(.tertiary)
+                HStack(spacing: 14) {
+                    Text(ctrl.message).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(ctrl.info).font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 16)
+                Text(ctrl.audioInfo).font(.caption).foregroundStyle(.secondary)
+                Text("解码在内存中完成，明文帧不写入磁盘。混淆视频本身是标准 H.264，任何播放器都能打开（看到的是碎片画面）。")
+                    .font(.caption2).foregroundStyle(.tertiary)
             }
-            .onAppear { autoPlayIfRequested() }
-
-            Divider()
-
-            GroupBox("提示") {
-                Text("macOS: use Select File to open a video. Manage mp4 files in ~/Documents; iOS scans automatically.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .padding(8)
-            }
+            .padding(16)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minWidth: 960, minHeight: 640)
+        .onAppear { autoPlayIfRequested() }
     }
 #endif
 
@@ -981,7 +967,7 @@ struct ZoomablePlayer: UIViewRepresentable {
     func makeUIView(context: Context) -> ZoomablePlayerView {
         let v = ZoomablePlayerView()
         v.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(context.coordinator.tap)))
-        let mg = MagnificationGestureRecognizer(target: context.coordinator, action: #selector(context.coordinator.magnify(_:)))
+        let mg = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(context.coordinator.magnify(_:)))
         v.addGestureRecognizer(mg)
         v.attach(layer)
         return v
@@ -995,16 +981,17 @@ struct ZoomablePlayer: UIViewRepresentable {
 
     final class Coordinator {
         @Binding var parentScale: CGFloat
+        private var baseScale: CGFloat = 1.0
         init(parentScale: Binding<CGFloat>) { _parentScale = parentScale }
         @objc func tap() { parentScale = 1.0 }
-        @objc func magnify(_ g: MagnificationGestureRecognizer) {
+        @objc func magnify(_ g: UIPinchGestureRecognizer) {
             switch g.state {
+            case .began:
+                baseScale = parentScale
             case .changed:
-                let clamped = max(1.0, min(g.magnification * parentScale, 4.0))
-                parentScale = clamped
+                parentScale = max(1.0, min(baseScale * g.scale, 4.0))
             case .ended, .cancelled, .failed:
-                guard g.magnification * parentScale < 1.0 else { break }
-                parentScale = 1.0
+                if parentScale < 1.0 { parentScale = 1.0 }
             default: break
             }
         }
