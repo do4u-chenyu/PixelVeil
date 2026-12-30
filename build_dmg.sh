@@ -8,8 +8,8 @@ cd "$(dirname "$0")"
 
 APP_NAME="PixelVeil"
 BUNDLE_ID="com.pixelveil.app"
-VERSION="1.3.1"
-BUILD="1"
+source "$(dirname "$0")/version.sh"
+sync_version_config
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
 

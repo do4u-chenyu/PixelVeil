@@ -394,29 +394,66 @@ public final class RevealController: ObservableObject {
     private func prepareAudio(url: URL, keyText: String, deriv: KeyDerivation, gen: Int) {
         audioBuffer = nil
         audioStarted = false
-        DispatchQueue.main.async { self.audioInfo = "正在还原音轨…" }
+        func report(_ msg: String) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isCurrent(gen) else { return }
+                self.audioInfo = msg
+            }
+        }
+        report("正在还原音轨…")
 
-        guard let pcm = try? AudioDecode.decodeAll(url: url), pcm.frames > 0 else { return }
-        guard isCurrent(gen) else { return }
-        let ch = pcm.channels
-        let sr = pcm.sampleRate
+        guard !AVURLAsset(url: url).tracks(withMediaType: .audio).isEmpty else {
+            report("无音轨")
+            return
+        }
 
-        // 与编码端同一套推导：超块号当 epoch，超块内把 1024 帧小片的顺序摆回去
-        let masker = AudioMasker(derivation: deriv, channels: ch,
-                                 blockFrames: AudioMasker.defaultBlockFrames,
-                                 superChunks: AudioMasker.defaultSuperChunks)
-        var restored = masker.process(pcm.samples, inverse: true)
-        restored.append(contentsOf: masker.flush())
+        // 解码 + 逆置换放在独立作用域，结束后尽快释放原始 Int16 数组，降低峰值内存
+        var restored: [Int16] = []
+        var ch = 0
+        var sr = 0.0
+        do {
+            let pcm = try AudioDecode.decodeAll(url: url)
+            guard pcm.frames > 0 else {
+                report("音轨还原失败：解码结果为空")
+                return
+            }
+            guard isCurrent(gen) else { return }
+            ch = pcm.channels
+            sr = pcm.sampleRate
+            // 与编码端同一套推导：超块号当 epoch，超块内把 1024 帧小片的顺序摆回去
+            let masker = AudioMasker(derivation: deriv, channels: ch,
+                                     blockFrames: AudioMasker.defaultBlockFrames,
+                                     superChunks: AudioMasker.defaultSuperChunks)
+            restored = masker.process(pcm.samples, inverse: true)
+            restored.append(contentsOf: masker.flush())
+        } catch {
+            report("音轨还原失败：\(error.localizedDescription)")
+            return
+        }
         let frames = restored.count / ch
         guard frames > 0,
               let outFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sr,
-                                         channels: AVAudioChannelCount(ch), interleaved: false),
-              let buf = AVAudioPCMBuffer(pcmFormat: outFmt,
-                                         frameCapacity: AVAudioFrameCount(frames)) else { return }
+                                         channels: AVAudioChannelCount(ch), interleaved: false) else {
+            report("音轨还原失败：格式不可用")
+            return
+        }
+        guard let buf = AVAudioPCMBuffer(pcmFormat: outFmt,
+                                         frameCapacity: AVAudioFrameCount(frames)) else {
+            report("音轨还原失败：内存不足（\(frames) 帧）")
+            return
+        }
         buf.frameLength = AVAudioFrameCount(frames)
         if let dst = buf.floatChannelData {
-            for c in 0..<ch {
-                for i in 0..<frames { dst[c][i] = Float(restored[i * ch + c]) / 32767.0 }
+            let n = frames
+            restored.withUnsafeBufferPointer { src in
+                for c in 0..<ch {
+                    let d = dst[c]
+                    var si = c
+                    for i in 0..<n {
+                        d[i] = Float(src[si]) / 32767.0
+                        si += ch
+                    }
+                }
             }
         }
         guard isCurrent(gen) else { return }
@@ -428,15 +465,27 @@ public final class RevealController: ObservableObject {
         else { audioEngine.attach(audioNode) }
         audioEngine.connect(audioNode, to: audioEngine.mainMixerNode, format: outFmt)
         audioAttached = true
+        var initError: String?
         #if os(iOS)
         // iOS 必须先把音频会话切到 .playback 并激活，AVAudioEngine 才能出声（静音键打开时也播）
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+        } catch {
+            initError = error.localizedDescription
+        }
         #endif
-        if !audioEngine.isRunning { try? audioEngine.start() }
-        let info = "音轨已还原 · \(Int(sr.rounded())) Hz · \(ch) 声道 · \(frames) 帧"
-        DispatchQueue.main.async { self.audioInfo = info }
+        if !audioEngine.isRunning {
+            do { try audioEngine.start() } catch {
+                if initError == nil { initError = error.localizedDescription }
+            }
+        }
+        if let e = initError {
+            report("音轨已还原，但播放初始化失败：\(e)")
+        } else {
+            report("音轨已还原 · \(Int(sr.rounded())) Hz · \(ch) 声道 · \(frames) 帧")
+        }
     }
 
     /// 从目标帧 PTS 对应的音频位置开始播放（初始播放为 0，seek 后与画面同步）。

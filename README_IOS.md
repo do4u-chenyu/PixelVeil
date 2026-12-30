@@ -45,7 +45,7 @@ xcodebuild -project PixelVeilIOS.xcodeproj -scheme PixelVeil -configuration Debu
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build
 
-# 3) 真机未签名 IPA（输出 build/PixelVeil-1.3.0-unsigned.ipa，arm64）
+# 3) 真机未签名 IPA（输出 build/PixelVeil-<VERSION>-unsigned.ipa，arm64；版本号取自根目录 VERSION 文件）
 ./build_ipa.sh
 
 # 4) macOS 端（SwiftPM，GUI + 命令行）
@@ -57,7 +57,7 @@ swift run PixelVeil --audiounmask out.mp4 out.wav <PAYLOAD52> # 诊断：音轨�
 
 ### 安装到真机（本机无 Apple 开发者证书，IPA 为未签名）
 
-- 用 **Sideloadly / AltStore / Xcode** 任意一种，以你自己的 Apple ID（免费个人账号亦可，7 天有效）对 `PixelVeil-1.3.0-unsigned.ipa` 重签后安装；
+- 用 **Sideloadly / AltStore / Xcode** 任意一种，以你自己的 Apple ID（免费个人账号亦可，7 天有效）对 `PixelVeil-<VERSION>-unsigned.ipa` 重签后安装；
 - 或在 Xcode 打开 `PixelVeilIOS.xcodeproj`，在 Signing & Capabilities 填入自己的 Team 后直接 Run 到手机 / iPad；
 - 免费账号重签后首次打开如弹“未受信任的开发者”，到 设置 › 通用 › VPN与设备管理 中信任。
 

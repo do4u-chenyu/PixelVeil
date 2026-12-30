@@ -4,7 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION=$(grep -m1 MARKETING_VERSION project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+source "$(dirname "$0")/version.sh"
+sync_version_config
 DERIVED="build/dd_dev"
 APP="$DERIVED/Build/Products/Release-iphoneos/PixelVeil.app"
 
@@ -13,7 +14,8 @@ echo "==> 构建 arm64 Release（未签名）"
 # 直接 -scheme PixelVeil 会随机解析到只编库不编 App 的包 scheme。
 if ! xcodebuild -project PixelVeilIOS.xcodeproj -scheme PixelVeilIOS -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' \
-  -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build \
+  -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+  MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" build \
   > build/ipa_build.log 2>&1; then
   tail -40 build/ipa_build.log
   exit 1

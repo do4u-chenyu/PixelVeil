@@ -86,15 +86,36 @@ enum AudioDecode {
         func cancel() { if !finished { reader.cancelReading() }; finished = true }
     }
 
+    /// 解析音轨格式：优先 AVAudioFile 的 processingFormat（与编码端一致），
+    /// 不可用时回退到音轨格式描述（真机上安全作用域 / FileProvider URL 上 AVAudioFile 可能打不开）。
+    static func probeFormat(url: URL, asset: AVURLAsset? = nil) throws -> (sampleRate: Double, channels: Int) {
+        if let opened = try? open(url: url) {
+            return (opened.sampleRate, opened.channels)
+        }
+        let a = asset ?? AVURLAsset(url: url)
+        guard let track = a.tracks(withMediaType: .audio).first else {
+            throw ProtectError.audioFailed("没有音轨")
+        }
+        let descs = track.formatDescriptions as? [CMFormatDescription] ?? []
+        for d in descs {
+            if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(d)?.pointee,
+               asbd.mSampleRate > 0, asbd.mChannelsPerFrame > 0 {
+                return (asbd.mSampleRate, Int(asbd.mChannelsPerFrame))
+            }
+        }
+        throw ProtectError.audioFailed("音轨格式不可用")
+    }
+
     /// 全量解码。块大小固定，便于和编码侧一块一块对上。
     static func decodeAll(url: URL, maxFrames: Int? = nil) throws -> PCM {
-        let (_, sr, ch) = try open(url: url)
         let asset = AVURLAsset(url: url)
         guard let track = asset.tracks(withMediaType: .audio).first else {
             throw ProtectError.audioFailed("没有音轨")
         }
-        let reader = try AVAssetReader(asset: asset)
-        let settings: [String: Any] = [
+        let (sr, ch) = try probeFormat(url: url, asset: asset)
+
+        // 首选与编码端一致的显式 LPCM 设置
+        let explicit: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: sr,
             AVNumberOfChannelsKey: ch,
@@ -103,6 +124,28 @@ enum AudioDecode {
             AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsNonInterleaved: false,
         ]
+        do {
+            let pcm = try decode(asset: asset, track: track, settings: explicit,
+                                 fallbackSampleRate: sr, fallbackChannels: ch, maxFrames: maxFrames)
+            if pcm.frames > 0 { return pcm }
+        }
+        // 回退：只指定 LPCM 基础格式，让解码器按轨道原生采样率 / 声道输出
+        // （部分真机上显式指定采样率/声道会被解码器拒绝）
+        let minimal: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        return try decode(asset: asset, track: track, settings: minimal,
+                          fallbackSampleRate: sr, fallbackChannels: ch, maxFrames: maxFrames)
+    }
+
+    private static func decode(asset: AVURLAsset, track: AVAssetTrack, settings: [String: Any],
+                               fallbackSampleRate: Double, fallbackChannels: Int,
+                               maxFrames: Int?) throws -> PCM {
+        let reader = try AVAssetReader(asset: asset)
         let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         out.alwaysCopiesSampleData = false
         guard reader.canAdd(out) else {
@@ -114,8 +157,16 @@ enum AudioDecode {
         }
 
         var samples: [Int16] = []
-        if let limit = maxFrames { samples.reserveCapacity(limit * ch) }
+        if let limit = maxFrames { samples.reserveCapacity(limit * fallbackChannels) }
+        var sampleRate: Double?
+        var channels: Int?
         while let sb = out.copyNextSampleBuffer() {
+            if sampleRate == nil, let fd = CMSampleBufferGetFormatDescription(sb),
+               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fd)?.pointee,
+               asbd.mSampleRate > 0, asbd.mChannelsPerFrame > 0 {
+                sampleRate = asbd.mSampleRate
+                channels = Int(asbd.mChannelsPerFrame)
+            }
             guard let bb = CMSampleBufferGetDataBuffer(sb) else { continue }
             var length = 0
             var ptr: UnsafeMutablePointer<Int8>?
@@ -133,6 +184,8 @@ enum AudioDecode {
         guard reader.status == .completed || reader.status == .reading else {
             throw ProtectError.audioFailed(reader.error?.localizedDescription ?? "音轨读取中断")
         }
-        return PCM(samples: samples, channels: ch, sampleRate: sr)
+        return PCM(samples: samples,
+                   channels: channels ?? fallbackChannels,
+                   sampleRate: sampleRate ?? fallbackSampleRate)
     }
 }
