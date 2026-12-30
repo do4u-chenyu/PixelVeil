@@ -459,6 +459,9 @@ struct RevealView: View {
     @State private var zoomScale: CGFloat = 1.0
     @State private var _selectedIndex: Int?
     @State private var showFileList = true
+    @State private var isFullscreen = false
+    @State private var surfaceOwner: PlayerSurfaceOwner = .inline
+    @State private var inlineSurfaceEpoch = 0
     #endif
 
     /// Tracks which URL is currently opened (shared between iOS picker & file list).
@@ -512,6 +515,12 @@ struct RevealView: View {
                       allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie],
                       allowsMultipleSelection: false) { result in
             handleImport(result)
+        }
+        .fullScreenCover(isPresented: $isFullscreen, onDismiss: { fullscreenDismissed() }) {
+            FullscreenPlayerView(ctrl: ctrl, isActive: surfaceOwner == .fullscreen) {
+                isFullscreen = false
+            }
+            .interactiveDismissDisabled(true)
         }
         .onAppear { autoPlayIfRequested() }
     }
@@ -624,30 +633,49 @@ struct RevealView: View {
     }
 
     private var iosSeekBar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Slider(value: Binding(
-                get: { Double(ctrl.currentFrame) },
-                set: { ctrl.seek(toFrame: Int($0.rounded())) }
-            ), in: 0...Double(max(ctrl.totalFrames, 1)), step: 1)
-            HStack {
-                Text(formatTime(frame: ctrl.currentFrame))
-                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                Spacer()
-                Text(formatTime(frame: ctrl.totalFrames))
-                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal)
+        SeekControl(ctrl: ctrl)
+            .padding(.horizontal)
     }
 
     private var iosPlayer: some View {
-        ZoomablePlayer(scale: $zoomScale, layer: ctrl.displayLayer)
+        ZoomablePlayer(scale: $zoomScale,
+                       layer: ctrl.displayLayer,
+                       isActive: surfaceOwner == .inline)
+            .id(inlineSurfaceEpoch)
             .onTapGesture { zoomScale = 1.0 }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .frame(maxWidth: .infinity)
             .background(Color.black)
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .topTrailing) {
+                Button { enterFullscreen() } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(8)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .padding(8)
+                .disabled(ctrl.currentURL == nil)
+                .opacity(ctrl.currentURL == nil ? 0.35 : 1)
+                .accessibilityLabel("全屏")
+            }
             .padding(.horizontal)
+    }
+
+    private func enterFullscreen() {
+        guard ctrl.currentURL != nil else { return }
+        zoomScale = 1.0
+        surfaceOwner = .fullscreen
+        isFullscreen = true
+    }
+
+    private func fullscreenDismissed() {
+        zoomScale = 1.0
+        surfaceOwner = .inline
+        inlineSurfaceEpoch += 1
+        PlayerOrientation.request(.portrait)
     }
 
     private var iosInfo: some View {
@@ -872,6 +900,53 @@ struct RevealView: View {
 
 private let playbackRates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
+/// 进度条：拖动期间不反复 seek（只做节流预览），松手时提交一次 seek。
+struct SeekControl: View {
+    @ObservedObject var ctrl: RevealController
+    @State private var isScrubbing = false
+    @State private var scrubFrame: Double = 0
+
+    private var shownFrame: Int {
+        Int((isScrubbing ? scrubFrame : Double(ctrl.currentFrame)).rounded())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Slider(value: Binding(
+                get: { isScrubbing ? scrubFrame : Double(ctrl.currentFrame) },
+                set: { newValue in
+                    scrubFrame = newValue
+                    if isScrubbing { ctrl.scrubPreview(toFrame: Int(newValue.rounded())) }
+                }
+            ), in: 0...Double(max(ctrl.totalFrames, 1)), step: 1, onEditingChanged: { editing in
+                if editing {
+                    scrubFrame = Double(ctrl.currentFrame)
+                    isScrubbing = true
+                    ctrl.beginScrub()
+                } else {
+                    isScrubbing = false
+                    ctrl.seek(toFrame: Int(scrubFrame.rounded()))
+                }
+            })
+            HStack {
+                Text(Self.time(frame: shownFrame, fps: ctrl.estimatedFPS))
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                Spacer()
+                Text(Self.time(frame: ctrl.totalFrames, fps: ctrl.estimatedFPS))
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private static func time(frame: Int, fps: Double) -> String {
+        guard fps > 0 else { return "\(frame)" }
+        let sec = Double(frame) / fps
+        let min = Int(sec) / 60
+        let s = Int(sec) % 60
+        return String(format: "%d:%02d", min, s)
+    }
+}
+
 #if os(macOS)
 struct PlayerSurface: NSViewRepresentable {
     let layer: AVSampleBufferDisplayLayer
@@ -934,47 +1009,90 @@ final class PlayerLayerView: UIView {
 #if os(iOS)
 // MARK: - 可缩放播放器
 
+/// 宿主视图：管理 AVSampleBufferDisplayLayer 的展示与捏合缩放。
+/// 注意：inner 必须真正加入视图树（addSubview），否则 displayLayer 不在窗口层级中 → 有声音无图像。
 final class ZoomablePlayerView: UIView {
     private let inner = UIView()
-    @Published var scale: CGFloat = 1.0 {
-        didSet { apply(scale: oldValue) }
+    private weak var displayLayer: AVSampleBufferDisplayLayer?
+
+    var scale: CGFloat = 1.0 {
+        didSet { applyScale() }
     }
-    private func apply(scale prev: CGFloat) {
-        guard prev > 0 else { return }
-        let xScale = scale / prev
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        commonInit()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    private func commonInit() {
+        clipsToBounds = true
+        inner.isUserInteractionEnabled = false
+        addSubview(inner)
+    }
+
+    private func applyScale() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        inner.layer.transform = CATransform3DMakeScale(xScale, xScale, 1)
+        inner.layer.transform = CATransform3DMakeScale(scale, scale, 1)
         CATransaction.commit()
     }
+
     func attach(_ l: AVSampleBufferDisplayLayer) {
-        inner.layer.addSublayer(l)
+        if displayLayer !== l {
+            displayLayer = l
+            l.backgroundColor = UIColor.black.cgColor
+        }
+        if l.superlayer !== inner.layer {
+            l.removeFromSuperlayer()
+            inner.layer.addSublayer(l)
+        }
+        setNeedsLayout()
     }
+
+    func attachIfNeeded(_ l: AVSampleBufferDisplayLayer) {
+        if l.superlayer !== inner.layer { attach(l) }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        inner.frame = bounds
-        inner.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        if let sub = inner.layer.sublayers?.first {
-            sub.frame = bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        inner.bounds = CGRect(origin: .zero, size: bounds.size)
+        inner.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        // 只在 displayLayer 仍归本宿主所有时调整其 frame（全屏时内联宿主仍在布局）
+        if let l = displayLayer, l.superlayer === inner.layer {
+            l.frame = inner.bounds
         }
+        CATransaction.commit()
     }
 }
 
 struct ZoomablePlayer: UIViewRepresentable {
     @Binding var scale: CGFloat
     let layer: AVSampleBufferDisplayLayer
+    /// 是否允许本宿主接管 displayLayer。全屏弹出期间内联宿主保持 false，避免把 layer 抢回去。
+    var isActive: Bool = true
 
     func makeUIView(context: Context) -> ZoomablePlayerView {
         let v = ZoomablePlayerView()
+        v.backgroundColor = .black
         v.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(context.coordinator.tap)))
         let mg = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(context.coordinator.magnify(_:)))
         v.addGestureRecognizer(mg)
-        v.attach(layer)
+        if isActive { v.attach(layer) }
+        v.scale = scale
         return v
     }
 
     func updateUIView(_ uiView: ZoomablePlayerView, context: Context) {
         uiView.scale = scale
+        if isActive { uiView.attachIfNeeded(layer) }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parentScale: $scale) }
@@ -994,6 +1112,132 @@ struct ZoomablePlayer: UIViewRepresentable {
                 if parentScale < 1.0 { parentScale = 1.0 }
             default: break
             }
+        }
+    }
+}
+
+// MARK: - 全屏播放
+
+/// 内联播放器与全屏页共享同一个 displayLayer，用 owner 标明当前允许接管 layer 的宿主。
+enum PlayerSurfaceOwner { case inline, fullscreen }
+
+/// iPhone 上进入全屏时尽力转横屏、退出回竖屏（iPad 不干预）。纯 SwiftUI app 且 Info.plist 已声明全部朝向。
+enum PlayerOrientation {
+    static func request(_ mask: UIInterfaceOrientationMask) {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        DispatchQueue.main.async {
+            guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }) else { return }
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+        }
+    }
+}
+
+struct FullscreenPlayerView: View {
+    @ObservedObject var ctrl: RevealController
+    let isActive: Bool
+    let exit: () -> Void
+
+    @State private var zoomScale: CGFloat = 1.0
+
+    private var isPlaying: Bool {
+        ctrl.state == .playing || ctrl.state == .loading
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            ZoomablePlayer(scale: $zoomScale, layer: ctrl.displayLayer, isActive: isActive)
+                .onTapGesture { zoomScale = 1.0 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                topBar
+                Spacer()
+                bottomBar
+            }
+        }
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+        .onAppear {
+            zoomScale = 1.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                PlayerOrientation.request(.landscape)
+            }
+        }
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button(action: exit) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .padding(10)
+                    .background(.black.opacity(0.55), in: Circle())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("退出全屏")
+            Spacer()
+            Text(ctrl.message)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.75))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 10) {
+            SeekControl(ctrl: ctrl)
+                .tint(.white)
+            HStack(spacing: 18) {
+                Button(action: togglePlay) {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18))
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlaying ? "暂停" : "播放")
+
+                Menu {
+                    ForEach(playbackRates, id: \.self) { rate in
+                        Button("\(rate)x") { ctrl.playbackRate = rate }
+                    }
+                } label: {
+                    Text("\(ctrl.playbackRate, specifier: "%g")x")
+                        .font(.system(.body, design: .monospaced))
+                        .frame(minWidth: 44)
+                }
+                .accessibilityLabel("倍速")
+
+                Spacer()
+                Text(ctrl.audioInfo)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color.black.opacity(0.45))
+    }
+
+    private func togglePlay() {
+        if isPlaying {
+            ctrl.pause()
+        } else if ctrl.state == .finished {
+            ctrl.seek(toFrame: 0)
+        } else {
+            ctrl.play()
         }
     }
 }

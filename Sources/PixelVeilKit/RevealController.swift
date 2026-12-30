@@ -39,6 +39,9 @@ public final class RevealController: ObservableObject {
     private var audioBuffer: AVAudioPCMBuffer?
     private var audioAttached = false
     private var audioStarted = false
+    /// 已还原 PCM 对应的文件与密钥，seek 时同一文件复用、不重新解码
+    private var preparedAudioURL: URL?
+    private var preparedAudioKey: String?
     @Published public var audioInfo: String = "无音轨"
 
     private let queue = DispatchQueue(label: "pixelveil.reveal", qos: .userInitiated)
@@ -49,9 +52,45 @@ public final class RevealController: ObservableObject {
     private var deriv: KeyDerivation?
     private var running = false
     private var paused = false
-    private var firstPTS: CMTime = .invalid
+    private var scrubbing = false
     /// 上一次打开的密钥文本，用于 seek。
     private var keyText = ""
+
+    // 会话标识（queue 上读写）：换片 / 换密钥时清空 seek 快速路径缓存
+    private var sessionURL: URL?
+    private var sessionKey: String?
+
+    // seek 快速路径：帧号 → PTS 表（queue 上读写，只增不改）
+    private var ptsTable: [CMTime] = []
+
+    // 还原帧内存缓冲：明文帧仅存内存，按字节预算 LRU 淘汰
+    private struct CachedFrame {
+        let pixelBuffer: CVPixelBuffer
+        let pts: CMTime
+        let duration: CMTime
+        let bytes: Int
+    }
+    private let cacheLock = NSLock()
+    private var frameCache: [Int: CachedFrame] = [:]
+    private var frameCacheOrder: [Int] = []
+    private var frameCacheBytes = 0
+    /// 预算：物理内存的 1/12，下限 192 MB、上限 768 MB（1080p ≈ 3.1 MB/帧）
+    private static let frameCacheBudget: Int = {
+        let phys = Int(ProcessInfo.processInfo.physicalMemory)
+        return max(192 * 1024 * 1024, min(768 * 1024 * 1024, phys / 12))
+    }()
+
+    // 每帧复用：CVPixelBufferPool + 格式描述
+    private let formatLock = NSLock()
+    private var pool: CVPixelBufferPool?
+    private var poolKey: (width: Int, height: Int, format: OSType)?
+    private var cachedFormat: (width: Int, height: Int, format: OSType, desc: CMVideoFormatDescription)?
+
+    // 取消 / 合并：每次 stop / open 递增，旧任务发现过期即退出
+    private let generationLock = NSLock()
+    private var generation = 0
+
+    private var lastScrubPreview: TimeInterval = 0
 
     public init() {
         displayLayer.videoGravity = .resizeAspect
@@ -65,10 +104,31 @@ public final class RevealController: ObservableObject {
         }
     }
 
+    // MARK: - 取消代际
+
+    @discardableResult
+    private func bumpGeneration() -> Int {
+        generationLock.lock(); defer { generationLock.unlock() }
+        generation += 1
+        return generation
+    }
+
+    private var currentGeneration: Int {
+        generationLock.lock(); defer { generationLock.unlock() }
+        return generation
+    }
+
+    private func isCurrent(_ g: Int) -> Bool {
+        generationLock.lock(); defer { generationLock.unlock() }
+        return g == generation
+    }
+
     // MARK: - 打开
 
     public func open(url: URL, keyText: String, position: Int = 0) {
-        stop()
+        let reuseAudio = audioBuffer != nil && preparedAudioURL == url && preparedAudioKey == keyText
+        stop(flushDisplay: !reuseAudio, keepAudio: reuseAudio)
+        let gen = currentGeneration
         state = .loading
         message = "正在准备…"
         progress = 0
@@ -89,76 +149,108 @@ public final class RevealController: ObservableObject {
         }
 
         queue.async { [weak self] in
-            guard let self, let deriv = self.deriv else { return }
-            do {
-                let asset = AVURLAsset(url: url)
-                guard let track = asset.tracks(withMediaType: .video).first else {
-                    throw ProtectError.noVideoTrack
-                }
-                let w = Int(track.naturalSize.width.rounded())
-                let h = Int(track.naturalSize.height.rounded())
-                guard w % 2 == 0, h % 2 == 0 else { throw ProtectError.oddSize(w, h) }
-                let tiling = try Tiling(width: w, height: h)
-                self.tiling = tiling
-                // 估算总帧数（asset.duration * fps），用于进度条显示
-                let duration = asset.duration.seconds
-                let fps = max(Double(track.nominalFrameRate), 1)
-                DispatchQueue.main.async { [weak self] in
-                    self?.estimatedFPS = fps
-                    self?.totalFrames = max(1, Int(duration * fps))
-                }
+            self?.prepareAndPlay(url: url, keyText: keyText, position: position, gen: gen)
+        }
+    }
 
-                let reader = try AVAssetReader(asset: asset)
-                let settings: [String: Any] = [
-                    kCVPixelBufferPixelFormatTypeKey as String:
-                        Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-                    kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-                ]
-                let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
-                out.alwaysCopiesSampleData = false
-                guard reader.canAdd(out) else {
-                    throw ProtectError.readerFailed("无法添加解码输出")
-                }
-                reader.add(out)
-                guard reader.startReading() else {
-                    throw ProtectError.readerFailed(reader.error?.localizedDescription ?? "未知")
-                }
-                self.reader = reader
-                self.output = out
-                self.paramsCache.removeAll()
-                self.firstPTS = .invalid
-
-                // 音轨：整体解码 + 逆置换，得到可播的 PCM（文件里仍是噪声）
-                self.prepareAudio(url: url, deriv: deriv)
-
-                // 跳到指定帧（逐帧丢弃，保证帧号与密钥派生一致）
-                var idx = 0
-                if position > 0 {
-                    while idx < position, out.copyNextSampleBuffer() != nil {
-                        idx += 1
-                    }
-                }
-
-                self.running = true
-                self.paused = false
-                self.pump(deriv: deriv, tiling: tiling, startIndex: idx)
-            } catch {
-                self.fail(error)
+    private func prepareAndPlay(url: URL, keyText: String, position: Int, gen: Int) {
+        guard isCurrent(gen), let deriv = deriv else { return }
+        do {
+            let asset = AVURLAsset(url: url)
+            guard let track = asset.tracks(withMediaType: .video).first else {
+                throw ProtectError.noVideoTrack
             }
+            let w = Int(track.naturalSize.width.rounded())
+            let h = Int(track.naturalSize.height.rounded())
+            guard w % 2 == 0, h % 2 == 0 else { throw ProtectError.oddSize(w, h) }
+            let tiling = try Tiling(width: w, height: h)
+            self.tiling = tiling
+            // 估算总帧数（asset.duration * fps），用于进度条显示
+            let duration = asset.duration.seconds
+            let fps = max(Double(track.nominalFrameRate), 1)
+            DispatchQueue.main.async { [weak self] in
+                self?.estimatedFPS = fps
+                self?.totalFrames = max(1, Int(duration * fps))
+            }
+
+            // 换片 / 换密钥：清空帧号表、帧缓存与参数缓存
+            if sessionURL != url || sessionKey != keyText {
+                ptsTable.removeAll(keepingCapacity: true)
+                clearFrameCache()
+                paramsCache.removeAll()
+                sessionURL = url
+                sessionKey = keyText
+            }
+            guard isCurrent(gen) else { return }
+
+            let reader = try AVAssetReader(asset: asset)
+            let settings: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String:
+                    Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+            ]
+            let out = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+            out.alwaysCopiesSampleData = false
+            guard reader.canAdd(out) else {
+                throw ProtectError.readerFailed("无法添加解码输出")
+            }
+            reader.add(out)
+
+            // 已有帧号 → PTS 记录时，直接从目标 PTS 开始解码，不再从头丢弃；
+            // 没有记录（首次前跳）才回退到逐帧丢弃。
+            var startIndex = 0
+            var skipBeforePTS: CMTime?
+            if position > 0, position < ptsTable.count {
+                let target = ptsTable[position]
+                reader.timeRange = CMTimeRange(start: target, duration: .positiveInfinity)
+                startIndex = position
+                skipBeforePTS = target
+            }
+            guard reader.startReading() else {
+                throw ProtectError.readerFailed(reader.error?.localizedDescription ?? "未知")
+            }
+            self.reader = reader
+            self.output = out
+
+            // 音轨：同一文件 / 同一密钥只解码 + 逆置换一次，seek 复用内存 PCM
+            if preparedAudioURL != url || preparedAudioKey != keyText || audioBuffer == nil {
+                prepareAudio(url: url, keyText: keyText, deriv: deriv, gen: gen)
+            }
+            guard isCurrent(gen) else { reader.cancelReading(); return }
+
+            // 无 PTS 记录时：从头逐帧丢弃到目标帧（保证帧号与密钥派生一致）
+            var idx = startIndex
+            if position > 0, skipBeforePTS == nil {
+                while idx < position, isCurrent(gen), out.copyNextSampleBuffer() != nil {
+                    idx += 1
+                }
+            }
+            guard isCurrent(gen) else { reader.cancelReading(); return }
+
+            running = true
+            paused = false
+            scrubbing = false
+            pump(deriv: deriv, tiling: tiling, out: out, startIndex: idx,
+                 skipBeforePTS: skipBeforePTS, gen: gen)
+        } catch {
+            if isCurrent(gen) { fail(error) }
         }
     }
 
     // MARK: - 拉流循环
 
-    private func pump(deriv: KeyDerivation, tiling: Tiling, startIndex: Int) {
+    private func pump(deriv: KeyDerivation, tiling: Tiling, out: AVAssetReaderTrackOutput,
+                      startIndex: Int, skipBeforePTS: CMTime?, gen: Int) {
         var index = startIndex
+        var skipBefore = skipBeforePTS
+        var firstPTS: CMTime = .invalid
         var lastReport = Date()
-        while running, let out = output {
-            if paused {
+        while running, isCurrent(gen) {
+            if paused || scrubbing {
                 Thread.sleep(forTimeInterval: 0.02)
                 continue
             }
-            while !displayLayer.isReadyForMoreMediaData && running {
+            while !displayLayer.isReadyForMoreMediaData && running && isCurrent(gen) {
                 if displayLayer.status == .failed {
                     fail(NSError(domain: "PixelVeil", code: 1,
                                  userInfo: [NSLocalizedDescriptionKey:
@@ -167,8 +259,17 @@ public final class RevealController: ObservableObject {
                 }
                 Thread.sleep(forTimeInterval: 0.005)
             }
+            guard running, isCurrent(gen) else { break }
             guard let sample = out.copyNextSampleBuffer() else { break }
             guard let src = CMSampleBufferGetImageBuffer(sample) else { continue }
+
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if let skip = skipBefore {
+                // timeRange 起点之前可能混入一帧，丢弃但不推进帧号
+                if CMTimeCompare(pts, skip) < 0 { continue }
+                skipBefore = nil
+            }
+            let duration = CMSampleBufferGetDuration(sample)
 
             let epoch = index / Tiling.epochLen
             let params: FrameParams
@@ -190,24 +291,26 @@ public final class RevealController: ObservableObject {
             CVPixelBufferUnlockBaseAddress(dstBuf, [])
             CVPixelBufferUnlockBaseAddress(src, .readOnly)
 
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if index == ptsTable.count { ptsTable.append(pts) }
+            cacheInsert(index: index, pixelBuffer: dstBuf, pts: pts, duration: duration)
+
             if firstPTS == .invalid {
                 firstPTS = pts
                 if let tb = timebase {
                     CMTimebaseSetTime(tb, time: pts)
-                    CMTimebaseSetRate(tb, rate: self.playbackRate)
+                    CMTimebaseSetRate(tb, rate: playbackRate)
                 }
-                startAudio()
+                startAudio(atPTS: pts)
             }
-            if let sb = makeSampleBuffer(pixelBuffer: dstBuf, pts: pts,
-                                         duration: CMSampleBufferGetDuration(sample)) {
+            if let sb = makeSampleBuffer(pixelBuffer: dstBuf, pts: pts, duration: duration) {
                 displayLayer.enqueue(sb)
             }
             index += 1
 
             if Date().timeIntervalSince(lastReport) > 0.15 {
                 lastReport = Date()
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isCurrent(gen) else { return }
                     self.frames = index
                     self.currentFrame = index
                     self.message = "第 \(index) 帧 · epoch \(epoch)"
@@ -215,8 +318,9 @@ public final class RevealController: ObservableObject {
             }
         }
 
-        if running {
-            DispatchQueue.main.async {
+        if running, isCurrent(gen) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isCurrent(gen) else { return }
                 self.state = .finished
                 self.message = "播放结束，共 \(index) 帧"
                 self.currentFrame = index
@@ -225,15 +329,75 @@ public final class RevealController: ObservableObject {
         }
     }
 
+    // MARK: - 还原帧内存缓冲
+
+    private func cacheInsert(index: Int, pixelBuffer: CVPixelBuffer, pts: CMTime, duration: CMTime) {
+        let bytes = CVPixelBufferGetWidth(pixelBuffer) * CVPixelBufferGetHeight(pixelBuffer) * 3 / 2
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard frameCache[index] == nil else { return }
+        frameCache[index] = CachedFrame(pixelBuffer: pixelBuffer, pts: pts, duration: duration, bytes: bytes)
+        frameCacheOrder.append(index)
+        frameCacheBytes += bytes
+        while frameCacheBytes > Self.frameCacheBudget, frameCacheOrder.count > 1 {
+            let old = frameCacheOrder.removeFirst()
+            if let f = frameCache.removeValue(forKey: old) {
+                frameCacheBytes -= f.bytes
+            }
+        }
+    }
+
+    private func cacheLookup(_ index: Int) -> CachedFrame? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let f = frameCache[index] else { return nil }
+        if let pos = frameCacheOrder.firstIndex(of: index) {
+            frameCacheOrder.remove(at: pos)
+            frameCacheOrder.append(index)
+        }
+        return f
+    }
+
+    private func clearFrameCache() {
+        cacheLock.lock()
+        frameCache.removeAll()
+        frameCacheOrder.removeAll()
+        frameCacheBytes = 0
+        cacheLock.unlock()
+    }
+
+    // MARK: - 拖动预览
+
+    /// 开始拖动进度条：暂停画面与音频推进，拖动中只展示缓存命中的帧。
+    public func beginScrub() {
+        scrubbing = true
+        if let tb = timebase { CMTimebaseSetRate(tb, rate: 0) }
+        audioNode.pause()
+    }
+
+    /// 拖动预览（节流 ≤ ~15Hz）：仅当目标帧命中内存缓冲时直接出图；未命中保持上一帧。
+    public func scrubPreview(toFrame frame: Int) {
+        guard currentURL != nil, frame >= 0 else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        guard now - lastScrubPreview >= 1.0 / 15.0 else { return }
+        guard let cached = cacheLookup(frame) else { return }
+        lastScrubPreview = now
+        guard let sb = makeSampleBuffer(pixelBuffer: cached.pixelBuffer,
+                                        pts: cached.pts, duration: cached.duration) else { return }
+        if let tb = timebase { CMTimebaseSetTime(tb, time: cached.pts) }
+        displayLayer.enqueue(sb)
+    }
+
     // MARK: - 音轨
 
     /// 整体解码音轨 → 逐块逆置换 → 内存里的 PCM。文件里的音频仍是打散的，明文不落盘。
-    private func prepareAudio(url: URL, deriv: KeyDerivation) {
+    private func prepareAudio(url: URL, keyText: String, deriv: KeyDerivation, gen: Int) {
         audioBuffer = nil
         audioStarted = false
-        DispatchQueue.main.async { self.audioInfo = "无音轨" }
+        DispatchQueue.main.async { self.audioInfo = "正在还原音轨…" }
 
         guard let pcm = try? AudioDecode.decodeAll(url: url), pcm.frames > 0 else { return }
+        guard isCurrent(gen) else { return }
         let ch = pcm.channels
         let sr = pcm.sampleRate
 
@@ -255,7 +419,10 @@ public final class RevealController: ObservableObject {
                 for i in 0..<frames { dst[c][i] = Float(restored[i * ch + c]) / 32767.0 }
             }
         }
+        guard isCurrent(gen) else { return }
         audioBuffer = buf
+        preparedAudioURL = url
+        preparedAudioKey = keyText
 
         if audioAttached { audioEngine.disconnectNodeOutput(audioNode) }
         else { audioEngine.attach(audioNode) }
@@ -272,15 +439,38 @@ public final class RevealController: ObservableObject {
         DispatchQueue.main.async { self.audioInfo = info }
     }
 
-    private func startAudio() {
+    /// 从目标帧 PTS 对应的音频位置开始播放（初始播放为 0，seek 后与画面同步）。
+    private func startAudio(atPTS pts: CMTime) {
         guard let buf = audioBuffer else { return }
-        if audioStarted {
-            audioNode.play()
-            return
+        let sr = buf.format.sampleRate
+        let startFrame = max(0, Int((pts.seconds * sr).rounded()))
+        let playable: AVAudioPCMBuffer?
+        if startFrame == 0 {
+            playable = buf
+        } else {
+            playable = sliceBuffer(buf, from: startFrame)
         }
-        audioNode.scheduleBuffer(buf, at: nil, options: [], completionHandler: nil)
+        guard let toPlay = playable else { return }
+        audioNode.stop()
+        audioNode.scheduleBuffer(toPlay, at: nil, options: [], completionHandler: nil)
         audioNode.play()
         audioStarted = true
+    }
+
+    private func sliceBuffer(_ buf: AVAudioPCMBuffer, from startFrame: Int) -> AVAudioPCMBuffer? {
+        let total = Int(buf.frameLength)
+        guard startFrame > 0, startFrame < total else { return nil }
+        let count = total - startFrame
+        guard let out = AVAudioPCMBuffer(pcmFormat: buf.format,
+                                         frameCapacity: AVAudioFrameCount(count)) else { return nil }
+        out.frameLength = AVAudioFrameCount(count)
+        let channels = Int(buf.format.channelCount)
+        if let src = buf.floatChannelData, let dst = out.floatChannelData {
+            for c in 0..<channels {
+                memcpy(dst[c], src[c].advanced(by: startFrame), count * MemoryLayout<Float>.size)
+            }
+        }
+        return out
     }
 
     // MARK: - 变换
@@ -309,27 +499,56 @@ public final class RevealController: ObservableObject {
         }
     }
 
+    /// 复用 CVPixelBufferPool，避免每帧分配 / 释放整块像素缓冲。
     private func makeBuffer(width: Int, height: Int, format: OSType) -> CVPixelBuffer? {
+        if pool == nil || poolKey?.0 != width || poolKey?.1 != height || poolKey?.2 != format {
+            let attrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: Int(format),
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+                kCVPixelBufferBytesPerRowAlignmentKey as String: 64,
+            ]
+            var p: CVPixelBufferPool?
+            guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil,
+                                          attrs as CFDictionary, &p) == kCVReturnSuccess,
+                  let created = p else { return nil }
+            pool = created
+            poolKey = (width, height, format)
+        }
         var pb: CVPixelBuffer?
-        let attrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: Int(format),
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-            kCVPixelBufferBytesPerRowAlignmentKey as String: 64,
-        ]
-        CVPixelBufferCreate(kCFAllocatorDefault, width, height, format,
-                            attrs as CFDictionary, &pb)
+        guard let p = pool,
+              CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, p, &pb) == kCVReturnSuccess
+        else { return nil }
         return pb
     }
 
     private func makeSampleBuffer(pixelBuffer: CVPixelBuffer, pts: CMTime,
                                   duration: CMTime) -> CMSampleBuffer? {
-        var format: CMVideoFormatDescription?
-        CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
-                                                     imageBuffer: pixelBuffer,
-                                                     formatDescriptionOut: &format)
-        guard let fd = format else { return nil }
+        let w = CVPixelBufferGetWidth(pixelBuffer)
+        let h = CVPixelBufferGetHeight(pixelBuffer)
+        let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
+
+        formatLock.lock()
+        var fd: CMVideoFormatDescription?
+        if let c = cachedFormat, c.width == w, c.height == h, c.format == fmt {
+            fd = c.desc
+        }
+        formatLock.unlock()
+
+        if fd == nil {
+            var format: CMVideoFormatDescription?
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+                                                         imageBuffer: pixelBuffer,
+                                                         formatDescriptionOut: &format)
+            guard let created = format else { return nil }
+            formatLock.lock()
+            cachedFormat = (w, h, fmt, created)
+            formatLock.unlock()
+            fd = created
+        }
+        guard let formatDesc = fd else { return nil }
+
         var timing = CMSampleTimingInfo(
             duration: duration.isValid ? duration : CMTime(value: 1, timescale: 25),
             presentationTimeStamp: pts,
@@ -337,7 +556,7 @@ public final class RevealController: ObservableObject {
         var sb: CMSampleBuffer?
         CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
                                                 imageBuffer: pixelBuffer,
-                                                formatDescription: fd,
+                                                formatDescription: formatDesc,
                                                 sampleTiming: &timing,
                                                 sampleBufferOut: &sb)
         return sb
@@ -361,7 +580,6 @@ public final class RevealController: ObservableObject {
         guard frame >= 0, frame <= totalFrames,
               let url = currentURL, !keyText.isEmpty else { return }
         let key = keyText
-        stop()
         open(url: url, keyText: key, position: frame)
     }
 
@@ -369,6 +587,7 @@ public final class RevealController: ObservableObject {
 
     func play() {
         paused = false
+        scrubbing = false
         guard let tb = timebase else { return }
         CMTimebaseSetRate(tb, rate: playbackRate)
         if audioStarted { audioNode.play() }
@@ -383,19 +602,25 @@ public final class RevealController: ObservableObject {
         if state == .playing || state == .loading { state = .paused }
     }
 
-    func stop() {
+    func stop(flushDisplay: Bool = true, keepAudio: Bool = false) {
+        bumpGeneration()
         running = false
         paused = false
+        scrubbing = false
         reader?.cancelReading()
         reader = nil
         output = nil
-        displayLayer.flush()
+        if flushDisplay { displayLayer.flush() }
         audioNode.stop()
         audioStarted = false
-        audioBuffer = nil
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        #endif
+        if !keepAudio {
+            audioBuffer = nil
+            preparedAudioURL = nil
+            preparedAudioKey = nil
+            #if os(iOS)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
+        }
         state = .idle
         currentFrame = 0
         currentURL = nil
