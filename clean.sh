@@ -13,9 +13,9 @@ fi
 for t in "${TARGETS[@]}"; do
   if [ -e "$t" ]; then
     rm -rf "$t"
-    echo "已删除 $t"
+    echo "已删除 ${t}"
   else
-    echo "跳过 $t（不存在）"
+    echo "跳过 ${t}（不存在）"
   fi
 done
 echo "清理完成"

@@ -8,6 +8,7 @@ source "$(dirname "$0")/version.sh"
 sync_version_config
 DERIVED="build/dd_dev"
 APP="$DERIVED/Build/Products/Release-iphoneos/PixelVeil.app"
+mkdir -p build
 
 echo "==> 构建 arm64 Release（未签名）"
 # 用显式共享 scheme PixelVeilIOS：自动生成的 target scheme 与 SPM 产品 scheme 同名（PixelVeil），
