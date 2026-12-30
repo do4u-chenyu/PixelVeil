@@ -19,7 +19,16 @@ public final class RevealController: ObservableObject {
     @Published public var message: String = "选择一个混淆视频并输入密钥"
     @Published public var progress: Double = 0
     @Published public var frames: Int = 0
+    /// 当前帧号（用于进度条绑定），pump 期间实时更新。
+    @Published public var currentFrame: Int = 0
     @Published public var info: String = ""
+
+    /// 视频总帧数，首次 pump 完成后设置。
+    @Published public var totalFrames: Int = 0
+    /// 估算的 fps（来自 track.nominalFrameRate）。
+    @Published public var estimatedFPS: Double = 30
+    /// 打开的视频 URL，seek 时需要。
+    private(set) var currentURL: URL?
 
     public let displayLayer = AVSampleBufferDisplayLayer()
     private var timebase: CMTimebase?
@@ -41,6 +50,8 @@ public final class RevealController: ObservableObject {
     private var running = false
     private var paused = false
     private var firstPTS: CMTime = .invalid
+    /// 上一次打开的密钥文本，用于 seek。
+    private var keyText = ""
 
     public init() {
         displayLayer.videoGravity = .resizeAspect
@@ -62,11 +73,15 @@ public final class RevealController: ObservableObject {
         message = "正在准备…"
         progress = 0
         frames = 0
+        currentFrame = 0
+        totalFrames = 0
+        self.currentURL = url
 
         do {
             let parsed = try KeyCodec.normalize(keyText)
             deriv = KeyDerivation(payload: parsed.payload)
             info = "密钥 \(parsed.pretty.prefix(14))…  ·  \(parsed.bits) bit"
+            self.keyText = keyText
         } catch {
             state = .failed
             message = error.localizedDescription
@@ -85,6 +100,13 @@ public final class RevealController: ObservableObject {
                 guard w % 2 == 0, h % 2 == 0 else { throw ProtectError.oddSize(w, h) }
                 let tiling = try Tiling(width: w, height: h)
                 self.tiling = tiling
+                self.estimatedFPS = max(Double(track.nominalFrameRate), 1)
+                // 估算总帧数（asset.duration * fps），用于进度条显示
+                let duration = asset.duration.seconds
+                let fps = track.nominalFrameRate
+                DispatchQueue.main.async { [weak self] in
+                    self?.totalFrames = max(1, Int(duration * Double(fps)))
+                }
 
                 let reader = try AVAssetReader(asset: asset)
                 let settings: [String: Any] = [
@@ -187,6 +209,7 @@ public final class RevealController: ObservableObject {
                 lastReport = Date()
                 DispatchQueue.main.async {
                     self.frames = index
+                    self.currentFrame = index
                     self.message = "第 \(index) 帧 · epoch \(epoch)"
                 }
             }
@@ -196,6 +219,7 @@ public final class RevealController: ObservableObject {
             DispatchQueue.main.async {
                 self.state = .finished
                 self.message = "播放结束，共 \(index) 帧"
+                self.currentFrame = index
                 self.running = false
             }
         }
@@ -318,11 +342,37 @@ public final class RevealController: ObservableObject {
         return sb
     }
 
+    // MARK: - 倍速 / Seek
+
+    /// 播放速度（0.5 ~ 2.0）。直接作用于 timebase，实时生效。音频按原始 buffer 播。
+    @Published public var playbackRate: Double = 1.0 {
+        didSet { applyPlaybackRate() }
+    }
+
+    private func applyPlaybackRate() {
+        guard let tb = timebase else { return }
+        CMTimebaseSetRate(tb, rate: playbackRate)
+    }
+
+    /// 线性跳转到指定帧号：停当前流 → stop → 用相同 URL/key 重新 open(position:)。
+    /// 前几个 epoch 参数可能与原片不匹配，后续快速收敛。
+    public func seek(toFrame frame: Int) {
+        guard frame >= 0 && frame <= totalFrames,
+              let url = currentURL, !keyText.isEmpty else { return }
+        running = false
+        queue.async { [weak self] in
+            self?.stop()
+            DispatchQueue.main.async { self?.state = .loading }
+            self?.open(url: url, keyText: self?.keyText ?? "", position: frame)
+        }
+    }
+
     // MARK: - 控制
 
     func play() {
         paused = false
-        if let tb = timebase { CMTimebaseSetRate(tb, rate: 1) }
+        guard let tb = timebase else { return }
+        CMTimebaseSetRate(tb, rate: playbackRate)
         if audioStarted { audioNode.play() }
         if state == .paused { state = .playing }
         if state == .loading { state = .playing }
@@ -349,7 +399,8 @@ public final class RevealController: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
         state = .idle
-        if let tb = timebase { CMTimebaseSetRate(tb, rate: 0) }
+        currentFrame = 0
+        currentURL = nil
     }
 
     private func fail(_ error: Error) {

@@ -69,6 +69,27 @@ enum Platform {
 
 private let keychainLabel = "PixelVeil 默认密钥"
 
+// MARK: - 速度按钮样式
+
+struct SpeedButton: View {
+    let rate: Double
+    let active: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("\(rate)x")
+                .font(.system(.body, design: .monospaced))
+                .fontWeight(active ? .bold : .regular)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(active ? Color.green.opacity(0.85) : Color.gray.opacity(0.3),
+                            in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(active ? .white : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 // MARK: - 保护
 
 struct ProtectView: View {
@@ -245,7 +266,7 @@ struct ProtectView: View {
                         }
                     }
                     #endif
-                    Text("去“播放”标签页载入这个文件").font(.caption)
+                    Text("去 播放 标签页载入这个文件").font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.bordered)
@@ -425,117 +446,374 @@ struct ProtectView: View {
 struct RevealView: View {
     @StateObject private var ctrl = RevealController()
     @State private var keyText = ""
-    @State private var opened: URL?
+    @Environment(\.horizontalSizeClass) private var sizeClass
     #if os(iOS)
+    @StateObject private var fileManager = VideoFileManager()
     @State private var showImporter = false
     @State private var scopedInput: URL?
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var _selectedIndex: Int?
+    @State private var showFileList = true
     #endif
 
-    var body: some View {
+    /// Tracks which URL is currently opened (shared between iOS picker & file list).
+    @State private var openedURL: URL?
+
+    // MARK: - Shared helper properties (no platform-specific state refs)
+
+    private let playbackRatesConstant: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+    private var isPlaybackDisabled: Bool {
         #if os(iOS)
-        content
-            .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie],
-                          allowsMultipleSelection: false) { result in
-                handleImport(result)
-            }
-            .onAppear { autoPlayIfRequested() }
+        return (openedURL == nil && _selectedIndex == nil) || keyText.isEmpty
         #else
-        content
-            .onAppear { autoPlayIfRequested() }
+        return openedURL == nil || keyText.isEmpty
         #endif
     }
 
-    /// 联调 / 截图用：PV_AUTOPLAY="<混淆片路径>|<密钥>" 时启动即打开并播放
-    private func autoPlayIfRequested() {
-        guard opened == nil,
-              let cfg = ProcessInfo.processInfo.environment["PV_AUTOPLAY"] else { return }
-        let parts = cfg.split(separator: "|", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return }
-        opened = URL(fileURLWithPath: parts[0])
-        keyText = parts[1]
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { startPlayback() }
+    // MARK: - Platform-dispatched body
+
+    var body: some View {
+        #if os(iOS)
+        iosBody
+        #else
+        macBody
+        #endif
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  iOS body
+    // ════════════════════════════════════════════════════════════════
+
+#if os(iOS)
+    @ViewBuilder
+    private var iosBody: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                iosTitleRow
+                iosSelectorRow
+                iosKeyField
+                iosTransportButtons
+                iosSpeedButtons
+                iosSeekBar
+                iosPlayer
+                iosInfo
+                Group {
+                    if showFileList { fileListContent } else { EmptyView() }
+                }
+            }
+        }
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie],
+                      allowsMultipleSelection: false) { result in
+            handleImport(result)
+        }
+        .onAppear { autoPlayIfRequested() }
     }
 
     @ViewBuilder
-    private var keyField: some View {
-        #if os(iOS)
-        TextField("PV1-……（密钥）", text: $keyText)
+    private var ipadLayout: some View {
+        GeometryReader { geo in
+            let isWide = (geo.size.width > geo.size.height && sizeClass == .regular) || geo.size.width > 700
+            if isWide {
+                HSplitView {
+                    ScrollView {
+                        VStack(spacing: 20) {
+                            iosTitleRow
+                            iosSelectorRow
+                            iosKeyField
+                            iosTransportButtons
+                            iosSpeedButtons
+                            iosSeekBar
+                            iosPlayer
+                            iosInfo
+                        }
+                    }
+                    fileListContent
+                }
+            } else {
+                ScrollView {
+                    VStack(spacing: 20) {
+                        iosTitleRow
+                        iosSelectorRow
+                        iosKeyField
+                        iosTransportButtons
+                        iosSpeedButtons
+                        iosSeekBar
+                        iosPlayer
+                        iosInfo
+                        Group {
+                            if showFileList { fileListContent } else { EmptyView() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - iOS sub-components (extracted from body for reuse)
+
+    private var iosTitleRow: some View {
+        HStack {
+            Text("播放").font(.title2.bold())
+            Spacer()
+            Button(action: { showFileList.toggle() }) {
+                Image(systemName: "list.bullet")
+                    .foregroundStyle(showFileList ? .green : .secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal)
+    }
+
+    private var iosSelectorRow: some View {
+        HStack {
+            Button("选择文件\u{2026}") { showImporter = true }
+            if let idx = _selectedIndex, idx < fileManager.videos.count {
+                Text(fileManager.videos[idx].name)
+                    .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            } else if let url = openedURL {
+                Text(url.lastPathComponent)
+                    .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+            } else {
+                Text("未选择").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(ctrl.state.rawValue).font(.caption).foregroundStyle(.secondary)
+        }
+        .buttonStyle(.bordered)
+        .padding(.horizontal)
+    }
+
+    private var iosKeyField: some View {
+        TextField("PV1-…（密钥）", text: $keyText)
             .textFieldStyle(.roundedBorder)
             .font(.system(.body, design: .monospaced))
             .autocorrectionDisabled()
             .textInputAutocapitalization(.characters)
             .submitLabel(.done)
-        #else
-        TextField("PV1-……（密钥）", text: $keyText)
-            .textFieldStyle(.roundedBorder)
-            .font(.system(.body, design: .monospaced))
-        #endif
+            .padding(.horizontal)
     }
 
-    private var content: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Button("打开混淆视频…") { pick() }
-                    Text(opened?.lastPathComponent ?? "未选择")
-                        .lineLimit(1).truncationMode(.middle)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(ctrl.state.rawValue)
-                        .font(.caption)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                }
+    private var iosTransportButtons: some View {
+        HStack(spacing: 8) {
+            Button("播放") { startPlayback() }
+                .disabled(isPlaybackDisabled)
+            Button("暂停") { ctrl.pause() }
+                .disabled(ctrl.state != .playing && ctrl.state != .loading)
+            Button("停止") { stopPlayback() }
+                .disabled(ctrl.state == .idle)
+        }
+        .buttonStyle(.bordered)
+    }
 
-                keyField
+    private var iosSpeedButtons: some View {
+        HStack(spacing: 6) {
+            ForEach(playbackRatesConstant, id: \.self) { rate in
+                SpeedButton(rate: rate, active: rate == ctrl.playbackRate) {
+                    ctrl.playbackRate = rate
+                }
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    private var iosSeekBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Slider(value: Binding(
+                get: { Double(ctrl.currentFrame) },
+                set: { ctrl.seek(toFrame: Int($0.rounded())) }
+            ), in: 0...Double(max(ctrl.totalFrames, 1)), step: 1)
+            HStack {
+                Text(formatTime(frame: ctrl.currentFrame))
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                Spacer()
+                Text(formatTime(frame: ctrl.totalFrames))
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    private var iosPlayer: some View {
+        ZoomablePlayer(layer: ctrl.displayLayer, scale: $zoomScale)
+            .onTapGesture { zoomScale = 1.0 }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal)
+    }
+
+    private var iosInfo: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(ctrl.message).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(ctrl.info).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+            }
+            Text(ctrl.audioInfo).font(.caption).foregroundStyle(.secondary)
+            if zoomScale > 1 {
+                Text("缩放 \(zoomScale, specifier: "%.1f")x，点击画面重置 · 双指捏合缩放")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+            Text("解码在内存中完成，明文帧不写入磁盘。混淆视频本身是标准 H.264，任何播放器都能打开（看到的是碎片画面）。")
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+    }
+
+    @ViewBuilder
+    private var fileListContent: some View {
+        List {
+            Section("MP4 文件") {
+                if fileManager.videos.isEmpty {
+                    Text("文件夹中没有 mp4 文件")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(fileManager.videos) { video in
+                    HStack {
+                        Text(video.name)
+                        Spacer()
+                        Text(formatSize(video.fileSize))
+                            .font(.system(.caption2, design: .monospaced)).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { selectVideo(video.url) }
+                    .contextMenu {
+                        Button(role: .destructive, action: { deleteVideo(video.url) }) {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+    }
+#endif
+
+    // MARK: - macOS body
+    // ════════════════════════════════════════════════════════════════
+
+#if os(macOS)
+    @ViewBuilder
+    private var macBody: some View {
+        HSplitView {
+            VStack(spacing: 16) {
+                HStack {
+                    Text("播放").font(.title2.bold())
+                    Spacer()
+                    Text(ctrl.state.rawValue).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+
+                HStack {
+                    Button("选择文件\u{2026}") { pickFile() }
+                    Text(openedURL?.lastPathComponent ?? "未选择")
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .buttonStyle(.bordered)
+                .padding(.horizontal, 16)
+
+                TextField("PV1-…（密钥）", text: $keyText)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .padding(.horizontal, 16)
 
                 HStack(spacing: 8) {
                     Button("播放") { startPlayback() }
-                        .disabled(opened == nil || keyText.isEmpty)
+                        .disabled(isPlaybackDisabled)
                     Button("暂停") { ctrl.pause() }
                         .disabled(ctrl.state != .playing && ctrl.state != .loading)
-                    Button("停止") {
-                        ctrl.stop()
-                        Platform.keepScreenOn(false)
-                    }
-                    .disabled(ctrl.state == .idle)
+                    Button("停止") { stopPlayback() }
+                        .disabled(ctrl.state == .idle)
                 }
                 .buttonStyle(.bordered)
+                .padding(.horizontal, 16)
+
+                HStack(spacing: 6) {
+                    ForEach(playbackRatesConstant, id: \.self) { rate in
+                        SpeedButton(rate: rate, active: rate == ctrl.playbackRate) {
+                            ctrl.playbackRate = rate
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Slider(value: Binding(
+                        get: { Double(ctrl.currentFrame) },
+                        set: { ctrl.seek(toFrame: Int($0.rounded())) }
+                    ), in: 0...Double(max(ctrl.totalFrames, 1)), step: 1)
+                    HStack {
+                        Text(formatTime(frame: ctrl.currentFrame))
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(formatTime(frame: ctrl.totalFrames))
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 16)
 
                 PlayerSurface(layer: ctrl.displayLayer)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .frame(maxWidth: .infinity)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, 16)
 
-                HStack(spacing: 14) {
-                    Text(ctrl.message).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(ctrl.info).font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(ctrl.message).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(ctrl.info).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                    Text(ctrl.audioInfo).font(.caption).foregroundStyle(.secondary)
+                    Text("解码在内存中完成，明文帧不写入磁盘。混淆视频本身是标准 H.264，任何播放器都能打开（看到的是碎片画面）。")
+                        .font(.caption2).foregroundStyle(.tertiary)
                 }
-                Text(ctrl.audioInfo).font(.caption).foregroundStyle(.secondary)
-                Text("解码在内存中完成，明文帧不写入磁盘。混淆视频本身是标准 H.264，任何播放器都能打开（看到的是碎片画面）。")
-                    .font(.caption2).foregroundStyle(.tertiary)
+                .padding(.horizontal, 16)
             }
-            .padding(16)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .onAppear { autoPlayIfRequested() }
+
+            Divider()
+
+            GroupBox("提示") {
+                Text("macOS: use Select File to open a video. Manage mp4 files in ~/Documents; iOS scans automatically.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(8)
+            }
         }
+        .frame(minWidth: 960, minHeight: 640)
+    }
+#endif
+
+    // ════════════════════════════════════════════════════════════════
+    //  Actions
+    // ════════════════════════════════════════════════════════════════
+
+    /// 联调 / 截图用：PV_AUTOPLAY="<混淆片路径>|<密钥>" 时启动即打开并播放
+    private func autoPlayIfRequested() {
+        guard openedURL == nil,
+              let cfg = ProcessInfo.processInfo.environment["PV_AUTOPLAY"] else { return }
+        let parts = cfg.split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        openedURL = URL(fileURLWithPath: parts[0])
+        keyText = parts[1]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { startPlayback() }
     }
 
-    private func pick() {
-        #if os(iOS)
-        showImporter = true
-        #else
+    #if os(macOS)
+    private func pickFile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        opened = url
+        openedURL = url
         if let saved = KeychainStore.load(label: keychainLabel) { keyText = saved }
-        #endif
     }
+    #endif
 
     #if os(iOS)
     private func handleImport(_ result: Result<[URL], Error>) {
@@ -543,24 +821,70 @@ struct RevealView: View {
         case .success(let urls):
             guard let url = urls.first else { return }
             ctrl.stop()
+            zoomScale = 1.0
             if let old = scopedInput { old.stopAccessingSecurityScopedResource() }
             let ok = url.startAccessingSecurityScopedResource()
             scopedInput = ok ? url : nil
-            opened = url
-            if let saved = KeychainStore.load(label: keychainLabel) { keyText = saved }
+            _selectedIndex = nil
+            selectVideo(url)
         case .failure(let err):
             ctrl.message = err.localizedDescription
         }
     }
     #endif
 
+    private func selectVideo(_ url: URL) {
+        openedURL = url
+        if let saved = KeychainStore.load(label: keychainLabel) { keyText = saved }
+    }
+
     private func startPlayback() {
-        guard let url = opened else { return }
+        guard let url = openedURL else { return }
         Platform.keepScreenOn(true)
         ctrl.open(url: url, keyText: keyText)
         ctrl.play()
+        #if os(iOS)
+        zoomScale = 1.0
+        #endif
+    }
+
+    private func stopPlayback() {
+        ctrl.stop()
+        Platform.keepScreenOn(false)
+        #if os(iOS)
+        zoomScale = 1.0
+        #endif
+    }
+
+    #if os(iOS)
+    private func deleteVideo(_ url: URL) {
+        guard let idx = fileManager.videos.firstIndex(where: { $0.url == url }) else { return }
+        fileManager.remove(at: IndexSet(integer: idx))
+    }
+    #endif
+
+    private func formatTime(frame: Int) -> String {
+        guard ctrl.totalFrames > 0 else { return "\(frame)" }
+        let fps = ctrl.estimatedFPS > 0 ? ctrl.estimatedFPS : 30
+        let sec = Double(frame) / fps
+        let min = Int(sec) / 60
+        let s = Int(sec) % 60
+        return String(format: "%d:%02d", min, s)
+    }
+
+    private func formatSize(_ bytes: Int) -> String {
+        let f = Double(bytes)
+        if f > 1_048_576 { return String(format: "%.1f MB", f / 1_048_576) }
+        if f > 1024 { return String(format: "%.0f KB", f / 1024) }
+        return "\(bytes) B"
     }
 }
+
+
+
+// MARK: - 辅助
+
+private let playbackRates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
 #if os(macOS)
 struct PlayerSurface: NSViewRepresentable {
@@ -621,6 +945,73 @@ final class PlayerLayerView: UIView {
 }
 #endif
 
+#if os(iOS)
+// MARK: - 可缩放播放器
+
+final class ZoomablePlayerView: UIView {
+    private let inner = UIView()
+    @Published var scale: CGFloat = 1.0 {
+        didSet { apply(scale: oldValue) }
+    }
+    private func apply(scale prev: CGFloat) {
+        guard prev > 0 else { return }
+        let xScale = scale / prev
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        inner.layer.transform = CATransform3DMakeScale(xScale, xScale, 1)
+        CATransaction.commit()
+    }
+    func attach(_ l: AVSampleBufferDisplayLayer) {
+        inner.layer.addSublayer(l)
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        inner.frame = bounds
+        inner.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        if let sub = inner.layer.sublayers?.first {
+            sub.frame = bounds
+        }
+    }
+}
+
+struct ZoomablePlayer: UIViewRepresentable {
+    @Binding var scale: CGFloat
+    let layer: AVSampleBufferDisplayLayer
+
+    func makeUIView(context: Context) -> ZoomablePlayerView {
+        let v = ZoomablePlayerView()
+        v.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(context.coordinator.tap)))
+        let mg = MagnificationGestureRecognizer(target: context.coordinator, action: #selector(context.coordinator.magnify(_:)))
+        v.addGestureRecognizer(mg)
+        v.attach(layer)
+        return v
+    }
+
+    func updateUIView(_ uiView: ZoomablePlayerView, context: Context) {
+        uiView.scale = scale
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parentScale: $scale) }
+
+    final class Coordinator {
+        @Binding var parentScale: CGFloat
+        init(parentScale: Binding<CGFloat>) { _parentScale = parentScale }
+        @objc func tap() { parentScale = 1.0 }
+        @objc func magnify(_ g: MagnificationGestureRecognizer) {
+            switch g.state {
+            case .changed:
+                let clamped = max(1.0, min(g.magnification * parentScale, 4.0))
+                parentScale = clamped
+            case .ended, .cancelled, .failed:
+                guard g.magnification * parentScale < 1.0 else { break }
+                parentScale = 1.0
+            default: break
+            }
+        }
+    }
+}
+#endif
+
 // MARK: - 规则与自检
 
 struct RuleView: View {
@@ -645,6 +1036,15 @@ struct RuleView: View {
                     Spacer()
                 }
                 .buttonStyle(.bordered)
+#if os(iOS)
+                HStack {
+                    Button("重置启动页签") { AppSettings.clear() }
+                        .disabled(!AppSettings.hasChosen)
+                    Spacer()
+                    Text("清除后下次启动将重新选择默认模式").font(.caption).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.bordered)
+#endif
                 GroupBox("自检结果") {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 4) {
