@@ -126,7 +126,16 @@ public final class RevealController: ObservableObject {
     // MARK: - 打开
 
     public func open(url: URL, keyText: String, position: Int = 0) {
-        let reuseAudio = audioBuffer != nil && preparedAudioURL == url && preparedAudioKey == keyText
+        let rawKey: String
+        do {
+            rawKey = try KeyCodec.validate(keyText)
+        } catch {
+            stop()
+            state = .failed
+            message = error.localizedDescription
+            return
+        }
+        let reuseAudio = audioBuffer != nil && preparedAudioURL == url && preparedAudioKey == rawKey
         stop(flushDisplay: !reuseAudio, keepAudio: reuseAudio)
         let gen = currentGeneration
         state = .loading
@@ -137,19 +146,13 @@ public final class RevealController: ObservableObject {
         totalFrames = 0
         self.currentURL = url
 
-        do {
-            let parsed = try KeyCodec.normalize(keyText)
-            deriv = KeyDerivation(payload: parsed.payload)
-            info = "密钥 \(parsed.pretty.prefix(14))…  ·  \(parsed.bits) bit"
-            self.keyText = keyText
-        } catch {
-            state = .failed
-            message = error.localizedDescription
-            return
-        }
+        deriv = KeyDerivation(key: rawKey)
+        let shown = rawKey.count > 6 ? "\(rawKey.prefix(4))…" : rawKey
+        info = "密钥 \(shown) · \(rawKey.count) 位 · \(KeyCodec.effectiveBits(rawKey)) bit"
+        self.keyText = rawKey
 
         queue.async { [weak self] in
-            self?.prepareAndPlay(url: url, keyText: keyText, position: position, gen: gen)
+            self?.prepareAndPlay(url: url, keyText: rawKey, position: position, gen: gen)
         }
     }
 

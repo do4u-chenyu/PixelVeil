@@ -1,7 +1,7 @@
 # PixelVeil iOS / iPadOS 适配说明（v1.3.0：合并音轨混淆）
 
 在 macOS 版（v1.2.2，含规则 7 音轨混淆）基础上，把 PixelVeil 适配为 **iPhone + iPad 通用 App**（iOS 16.0+）。
-视频变换规则、音轨混淆规则、密钥派生、`PV1-` 密钥格式在 macOS / iOS 两端完全一致：同一密钥在一端转出的混淆片，可在另一端输入同一密钥播放还原（画面 + 声音）。
+视频变换规则、音轨混淆规则、密钥派生、密钥格式（1–128 位 ASCII 可打印字符）在 macOS / iOS 两端完全一致：同一密钥在一端转出的混淆片，可在另一端输入同一密钥播放还原（画面 + 声音）。
 
 ## 一、代码结构（一份跨平台引擎，两端共用）
 
@@ -51,8 +51,8 @@ xcodebuild -project PixelVeilIOS.xcodeproj -scheme PixelVeil -configuration Debu
 # 4) macOS 端（SwiftPM，GUI + 命令行）
 swift build && swift run pixelveil-selftest
 swift run PixelVeil --selftest
-swift run PixelVeil --convert in.mp4 out.mp4 <PAYLOAD52>      # 画面 + 音轨一起混淆
-swift run PixelVeil --audiounmask out.mp4 out.wav <PAYLOAD52> # 诊断：音轨还原成 WAV
+swift run PixelVeil --convert in.mp4 out.mp4 <KEY>      # 画面 + 音轨一起混淆
+swift run PixelVeil --audiounmask out.mp4 out.wav <KEY> # 诊断：音轨还原成 WAV
 ```
 
 ### 安装到真机（本机无 Apple 开发者证书，IPA 为未签名）

@@ -74,7 +74,7 @@ public enum SelfTest {
                     failures.append("blockSize \(tiling.blockSize) != \(c.blockSize)")
                 }
                 let params = FrameParams(tiling: tiling,
-                                         derivation: KeyDerivation(payload: doc.payload),
+                                         derivation: KeyDerivation(key: doc.payload),
                                          epoch: c.epoch)
                 let keys = Set(params.groups.map { $0.group.key })
                 for g in c.groups {
@@ -133,7 +133,7 @@ public enum SelfTest {
                                       forcedBlockSize: pc.blockSize) else {
             return SelfTestResult(title: "像素金黄向量", passed: false, detail: "分块失败")
         }
-        let deriv = KeyDerivation(payload: doc.payload)
+        let deriv = KeyDerivation(key: doc.payload)
         let params = FrameParams(tiling: tiling, derivation: deriv, epoch: pc.epoch)
 
         let W = pc.width, H = pc.height
@@ -217,7 +217,7 @@ public enum SelfTest {
             let tiling = try Tiling(width: width, height: height, forcedBlockSize: blockSize)
             s = tiling.blockSize
             blocks = tiling.totalBlocks
-            let deriv = KeyDerivation(payload: String(repeating: "A", count: KeyCodec.payloadLen))
+            let deriv = KeyDerivation(key: String(repeating: "A", count: 52))
             let ySize = width * height
             let cSize = (width / 2) * (height / 2) * 2
 
@@ -291,7 +291,7 @@ public enum SelfTest {
         guard let tiling = try? Tiling(width: 1920, height: 1080) else {
             return SelfTestResult(title: "epoch 时效", passed: false, detail: "分块失败")
         }
-        let deriv = KeyDerivation(payload: String(repeating: "A", count: 52))
+        let deriv = KeyDerivation(key: String(repeating: "A", count: 52))
         let p0 = FrameParams(tiling: tiling, derivation: deriv, epoch: 0)
         let p0b = FrameParams(tiling: tiling, derivation: deriv, epoch: 0)
         let p1 = FrameParams(tiling: tiling, derivation: deriv, epoch: 1)
@@ -330,13 +330,35 @@ public enum SelfTest {
 
     public static func runKeyCheck() -> SelfTestResult {
         do {
-            let g = try KeyCodec.generate()
-            let parsed = try KeyCodec.normalize(g.pretty)
-            let ok = parsed.payload == g.payload && parsed.checksumValid == true
-                && g.pretty.hasPrefix("PV1-") && g.payload.count == 52
-            return SelfTestResult(title: "密钥生成与校验",
-                                  passed: ok,
-                                  detail: "\(g.pretty.prefix(14))… 长度 \(g.pretty.count) 字符，往返解析通过")
+            let def = try KeyCodec.generate()
+            let one = try KeyCodec.generate(length: 1)
+            let long = try KeyCodec.generate(length: 128)
+            let allowed = Set(KeyCodec.alphabet)
+            let charsOK = def.allSatisfy { allowed.contains($0) }
+                && one.allSatisfy { allowed.contains($0) }
+                && long.allSatisfy { allowed.contains($0) }
+            let roundTrip = (try? KeyCodec.validate(def)) == def
+                && (try? KeyCodec.validate(one)) == one
+                && (try? KeyCodec.validate(long)) == long
+            let custom = "Ab-!@#9~|$'\"{}[]:;,.?/`^_=+()*&%<>"
+            let acceptsCustom = (try? KeyCodec.validate(" \(custom)\n")) == custom
+            let acceptsSingle = (try? KeyCodec.validate("A")) == "A"
+            let rejectsEmpty = (try? KeyCodec.validate("  \n")) == nil
+            let rejectsSpace = (try? KeyCodec.validate("a b")) == nil
+            let rejectsNewline = (try? KeyCodec.validate("a\nb")) == nil
+            let rejectsLong = (try? KeyCodec.validate(String(repeating: "a", count: 129))) == nil
+            let rejectsNonASCII = (try? KeyCodec.validate("密钥")) == nil
+            let rejectsZero = (try? KeyCodec.generate(length: 0)) == nil
+            let rejectsOver = (try? KeyCodec.generate(length: 129)) == nil
+            let bitsOK = KeyCodec.effectiveBits(def) > 0 && KeyCodec.effectiveBits("A") > 0
+                && KeyCodec.effectiveBits(String(repeating: "!", count: 128)) > 0
+            let ok = def.count == KeyCodec.defaultLength && def.count == 8
+                && one.count == 1 && long.count == 128
+                && charsOK && roundTrip && acceptsCustom && acceptsSingle
+                && rejectsEmpty && rejectsSpace && rejectsNewline && rejectsLong
+                && rejectsNonASCII && rejectsZero && rejectsOver && bitsOK
+            return SelfTestResult(title: "密钥生成与校验", passed: ok,
+                                  detail: "默认 \(def.count) 位 · 1/128 位生成 · 94 字符集 · 全部校验用例\(ok ? "通过" : "失败")")
         } catch {
             return SelfTestResult(title: "密钥生成与校验", passed: false, detail: "\(error)")
         }
@@ -353,9 +375,9 @@ public enum SelfTest {
         let raw = randomBytes(frames * channels * 2)
         for i in 0..<src.count { src[i] = Int16(bitPattern: UInt16(raw[i * 2]) << 8 | UInt16(raw[i * 2 + 1])) }
 
-        let enc = AudioMasker(payload: payload, channels: channels,
+        let enc = AudioMasker(key: payload, channels: channels,
                               blockFrames: chunk, superChunks: superChunks)
-        let dec = AudioMasker(payload: payload, channels: channels,
+        let dec = AudioMasker(key: payload, channels: channels,
                               blockFrames: chunk, superChunks: superChunks)
         // 分两半喂，验证跨缓冲的块边界一致
         let half = (frames / 2) * channels
@@ -370,7 +392,7 @@ public enum SelfTest {
         back += dec.flush()
 
         // 确定性：另一个实例重跑一遍，输出要一致
-        let enc2 = AudioMasker(payload: payload, channels: channels,
+        let enc2 = AudioMasker(key: payload, channels: channels,
                                blockFrames: chunk, superChunks: superChunks)
         var masked2: [Int16] = []
         masked2 += enc2.process(src, inverse: false)

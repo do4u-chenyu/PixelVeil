@@ -5,10 +5,11 @@ import PixelVeilCore
 
 /// 命令行模式（macOS 与 iOS 模拟器都可触发）：
 ///   --selftest                                        跑 Core 自检（含音轨小片搬移）
-///   --convert <in.mp4> <out.mp4> <PAYLOAD>            只转换（画面 + 音轨），打印 JSON 报告
-///   --e2e <in.mp4> <PAYLOAD>                          端到端往返：转换 → 解码还原 → 与原片逐帧比对
-///   --reveal <in.mp4> <out.mp4> <PAYLOAD> [startFrame] 诊断：把视频轨还原成明文 mp4（不处理音轨）
-///   --audiounmask <in.mp4> <out.wav> <PAYLOAD> [起始超块] 诊断：把音轨还原成 WAV
+///   --convert <in.mp4> <out.mp4> <KEY>               只转换（画面 + 音轨），打印 JSON 报告
+///   --e2e <in.mp4> <KEY>                             端到端往返：转换 → 解码还原 → 与原片逐帧比对
+///   --reveal <in.mp4> <out.mp4> <KEY> [startFrame]   诊断：把视频轨还原成明文 mp4（不处理音轨）
+///   --audiounmask <in.mp4> <out.wav> <KEY> [起始超块] 诊断：把音轨还原成 WAV
+///   <KEY>：1–128 位 ASCII 可打印字符（字母/数字/特殊符号，不含空格），shell 中请用单引号包裹
 public enum PixelVeilCLI {
 
     public static func handle() {
@@ -49,7 +50,7 @@ public enum PixelVeilCLI {
 
     private static func runConvert(_ args: [String]) -> Never {
         guard args.count >= 3 else {
-            print("用法: PixelVeil --convert <in.mp4> <out.mp4> <PAYLOAD52>")
+            print("用法: PixelVeil --convert <in.mp4> <out.mp4> <KEY>")
             fflush(stdout)
             exit(2)
         }
@@ -57,7 +58,7 @@ public enum PixelVeilCLI {
             let rep = try ProtectEngine().run(
                 input: URL(fileURLWithPath: args[0]),
                 output: URL(fileURLWithPath: args[1]),
-                payload: args[2], forcedBlockSize: nil) { p, m in
+                key: args[2], forcedBlockSize: nil) { p, m in
                     FileHandle.standardError.write(Data(String(format: "\r%3.0f%% %@          ", p * 100, m).utf8))
                 }
             let dict: [String: Any] = [
@@ -83,17 +84,17 @@ public enum PixelVeilCLI {
 
     private static func runE2E(_ args: [String]) -> Never {
         guard args.count >= 2 else {
-            print("用法: PixelVeil --e2e <in.mp4> <PAYLOAD52>")
+            print("用法: PixelVeil --e2e <in.mp4> <KEY>")
             fflush(stdout)
             exit(2)
         }
         do {
             let input = URL(fileURLWithPath: args[0])
-            let payload = args[1]
+            let payload = try KeyCodec.validate(args[1])
             let out = URL(fileURLWithPath: NSTemporaryDirectory())
                 .appendingPathComponent("pv_e2e_out.mp4")
             let started = Date()
-            let rep = try ProtectEngine().run(input: input, output: out, payload: payload,
+            let rep = try ProtectEngine().run(input: input, output: out, key: payload,
                                               forcedBlockSize: nil) { _, _ in }
             let convertSeconds = Date().timeIntervalSince(started)
 
@@ -127,7 +128,7 @@ public enum PixelVeilCLI {
             let w = CVPixelBufferGetWidth(firstBuf)
             let h = CVPixelBufferGetHeight(firstBuf)
             let tiling = try Tiling(width: w, height: h)
-            let deriv = KeyDerivation(payload: payload)
+            let deriv = KeyDerivation(key: payload)
 
             var index = 0
             var compared = 0
@@ -217,7 +218,7 @@ public enum PixelVeilCLI {
             let frames = try RevealEngine.reveal(
                 input: URL(fileURLWithPath: args[0]),
                 output: URL(fileURLWithPath: args[1]),
-                payload: args[2], startFrame: startFrame)
+                key: args[2], startFrame: startFrame)
             print("{\"revealed\":true,\"frames\":\(frames),\"startFrame\":\(startFrame)}")
             fflush(stdout)
             exit(0)
@@ -233,9 +234,10 @@ public enum PixelVeilCLI {
     private static func runAudioUnmask(_ args: [String]) -> Never {
         let startBlock = args.count >= 4 ? (Int(args[3]) ?? 0) : 0
         do {
+            let key = try KeyCodec.validate(args[2])
             let pcm = try AudioDecode.decodeAll(url: URL(fileURLWithPath: args[0]))
             let ch = pcm.channels
-            let masker = AudioMasker(payload: args[2], channels: ch, startBlock: startBlock)
+            let masker = AudioMasker(key: key, channels: ch, startBlock: startBlock)
             var restored = masker.process(pcm.samples, inverse: true)
             restored.append(contentsOf: masker.flush())
             let frames = restored.count / ch

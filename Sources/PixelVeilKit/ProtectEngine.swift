@@ -44,10 +44,11 @@ public final class ProtectEngine {
     public func cancel() { isCancelled = true }
 
     /// 阻塞执行，调用方放到后台队列。progress 回调在后台线程。
-    public func run(input: URL, output: URL, payload: String,
+    public func run(input: URL, output: URL, key: String,
              forcedBlockSize: Int?,
              progress: (Double, String) -> Void) throws -> ProtectReport {
 
+        let key = try KeyCodec.validate(key)
         let asset = AVURLAsset(url: input)
         let tracks = asset.tracks(withMediaType: .video)
         guard let track = tracks.first else { throw ProtectError.noVideoTrack }
@@ -59,7 +60,7 @@ public final class ProtectEngine {
         guard w % 2 == 0, h % 2 == 0 else { throw ProtectError.oddSize(w, h) }
 
         let tiling = try Tiling(width: w, height: h, forcedBlockSize: forcedBlockSize)
-        let deriv = KeyDerivation(payload: payload)
+        let deriv = KeyDerivation(key: key)
         let fps = max(track.nominalFrameRate, 1)
         let totalFrames = max(1, Int((asset.duration.seconds * Double(fps)).rounded()))
 
@@ -277,7 +278,7 @@ public final class ProtectEngine {
             let audioTemp = output.deletingPathExtension().appendingPathExtension("pv-audio.m4a")
             audioFramesWritten = try AudioWriter.write(
                 url: plan.url, sampleRate: plan.sampleRate, channels: plan.channels,
-                payload: payload, to: audioTemp,
+                key: key, to: audioTemp,
                 isCancelled: { [weak self] in self?.isCancelled ?? false })
             try mux(video: videoTemp, audio: audioTemp, output: output)
             try? FileManager.default.removeItem(at: videoTemp)
@@ -304,7 +305,7 @@ public final class ProtectEngine {
     /// 音轨单独写成一个 m4a：单输入 writer 不会和视频轨互相等死。
     enum AudioWriter {
         static func write(url: URL, sampleRate: Double, channels: Int,
-                          payload: String, to output: URL,
+                          key: String, to output: URL,
                           isCancelled: () -> Bool) throws -> Int {
             let decoder = try AudioDecode.AudioReader(url: url)
             let chunk = AudioMasker.defaultBlockFrames
@@ -343,7 +344,7 @@ public final class ProtectEngine {
             }
             writer.startSession(atSourceTime: .zero)
 
-            let masker = AudioMasker(payload: payload, channels: channels, blockFrames: chunk)
+            let masker = AudioMasker(key: key, channels: channels, blockFrames: chunk)
             var emitted = 0
 
             func append(_ samples: [Int16]) throws {

@@ -7,8 +7,9 @@ import PixelVeilCore
 /// 仅用于定位方格线/往返质量问题，GUI 播放走 RevealController。
 enum RevealEngine {
     /// startFrame：输入片第一帧对应原片的帧号（用于 GOP 对齐切片后的 epoch 对位）
-    static func reveal(input: URL, output: URL, payload: String,
+    static func reveal(input: URL, output: URL, key: String,
                        startFrame: Int = 0) throws -> Int {
+        let key = try KeyCodec.validate(key)
         let asset = AVURLAsset(url: input)
         guard let track = asset.tracks(withMediaType: .video).first else {
             throw ProtectError.noVideoTrack
@@ -19,7 +20,7 @@ enum RevealEngine {
             throw ProtectError.oddSize(w, h)
         }
         let tiling = try Tiling(width: w, height: h)
-        let deriv = KeyDerivation(payload: payload)
+        let deriv = KeyDerivation(key: key)
 
         let reader = try AVAssetReader(asset: asset)
         let outSettings: [String: Any] = [

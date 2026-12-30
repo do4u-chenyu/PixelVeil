@@ -8,8 +8,8 @@ PixelVeil v1.1 —— 规范级参考实现（Python 基线）
   2) 在非 macOS 环境验证规则可逆性（max|err| == 0）
 
 规范（与 README 的规则表逐条对应）
-  payload52 = 52 位 Crockford Base32（大写，无 I/L/O/U）
-  root      = SHA256( UTF8(payload52) )
+  key       = 1–128 位 ASCII 可打印字符（0x21–0x7E，94 字符，不含空格）
+  root      = SHA256( UTF8(key) )
   seed      = SHA256( root || UTF8(purpose) || BE32(epoch) )
   keystream = SHA256( seed || BE32(counter) ) 逐块拼接，counter 从 0 递增
   bounded(n)= 拒绝采样：u = BE32；丢弃 u >= (2^32 // n) * n；返回 u % n
@@ -33,40 +33,45 @@ import numpy as np
 EPOCH_LEN = 100
 S_MIN, S_MAX = 11, 49
 FALLBACK_S = 40
-CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+KEY_MIN_LEN, KEY_MAX_LEN, KEY_DEFAULT_LEN = 1, 128, 8
+KEY_ALPHABET = "".join(chr(c) for c in range(0x21, 0x7F))  # 94 个可打印 ASCII，不含空格
 
 
 # ---------------------------------------------------------------- 密钥
 
-def base32_encode(b: bytes) -> str:
-    bits = [(byte >> i) & 1 for byte in b for i in range(7, -1, -1)]
-    while len(bits) % 5:
-        bits.append(0)
-    return "".join(CROCKFORD[sum(bits[i + k] << (4 - k) for k in range(5))]
-                   for i in range(0, len(bits), 5))
+def validate_key(text: str) -> str:
+    """修剪首尾空白后校验 1–128 位 ASCII 可打印字符（0x21–0x7E），原样返回。"""
+    key = text.strip()
+    if not key:
+        raise ValueError("密钥不能为空")
+    if len(key) > KEY_MAX_LEN:
+        raise ValueError("密钥最长 128 位")
+    for ch in key:
+        if not (0x21 <= ord(ch) <= 0x7E):
+            raise ValueError(f"密钥只能包含字母、数字和特殊符号（不含空格），无效字符：{ch!r}")
+    return key
 
 
-def key_checksum(payload: str) -> str:
-    h = hashlib.sha256(payload.encode()).digest()
-    return "".join(CROCKFORD[h[i] & 31] for i in range(4))
+def generate_key(length: int = KEY_DEFAULT_LEN) -> str:
+    """CSPRNG + 拒绝采样，从 94 字符集中均匀抽取。"""
+    import secrets
+    if not (KEY_MIN_LEN <= length <= KEY_MAX_LEN):
+        raise ValueError("密钥长度需在 1–128 位之间")
+    n = len(KEY_ALPHABET)
+    limit = (256 // n) * n  # 188
+    out = []
+    while len(out) < length:
+        b = secrets.token_bytes(64)
+        out.extend(KEY_ALPHABET[v % n] for v in b if v < limit)
+    return "".join(out[:length])
 
 
-def pretty(payload: str) -> str:
-    groups = [payload[i:i + 6] for i in range(0, len(payload), 6)]
-    return "PV1-" + "-".join(groups) + "-" + key_checksum(payload)
-
-
-def normalize(text: str) -> str:
-    s = text.strip().upper()
-    for junk in ("PV1-", "PV1", "-", " ", "_", "\n", "\t"):
-        s = s.replace(junk, "")
-    s = s.replace("I", "1").replace("L", "1").replace("O", "0")
-    if len(s) < 52:
-        raise ValueError("密钥长度不足：需要 52 位有效字符")
-    payload, check = s[:52], s[52:56]
-    if check and check != key_checksum(payload):
-        raise ValueError("校验位不匹配，密钥可能抄错")
-    return payload
+def effective_bits(key: str) -> int:
+    import math
+    distinct = len(set(key))
+    per_char = math.log2(min(max(distinct, 2), len(KEY_ALPHABET)))
+    cap = int(KEY_MAX_LEN * math.log2(len(KEY_ALPHABET)))
+    return min(cap, int(len(key) * per_char))
 
 
 # ---------------------------------------------------------------- PRNG
@@ -268,8 +273,8 @@ def make_vectors(out_path: str) -> int:
             })
         cases.append({"width": w, "height": h, "blockSize": s,
                       "epoch": epoch, "groups": groups})
-    doc = {"spec": "pixelveil-v1.1", "epochLen": EPOCH_LEN,
-           "key": pretty(payload), "payload": payload, "cases": cases,
+    doc = {"spec": "pixelveil-v2", "epochLen": EPOCH_LEN,
+           "key": payload, "payload": payload, "cases": cases,
            "pixel": pixel_golden()}
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, indent=1)

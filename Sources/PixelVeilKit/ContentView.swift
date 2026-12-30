@@ -101,7 +101,7 @@ struct ProtectView: View {
     @State private var inputURL: URL?
     @State private var outputURL: URL?
     @State private var keyText = ""
-    @State private var payload = ""
+    @State private var keyLength = KeyCodec.defaultLength
     @State private var dimensionText = "未选择文件"
     @State private var blockText = "—"
     @State private var running = false
@@ -186,35 +186,47 @@ struct ProtectView: View {
     @ViewBuilder
     private var keyField: some View {
         #if os(iOS)
-        TextField("PV1-……", text: $keyText)
+        TextField("密钥（1–128 位字母/数字/特殊符号）", text: $keyText)
             .textFieldStyle(.roundedBorder)
             .font(.system(.body, design: .monospaced))
             .autocorrectionDisabled()
-            .textInputAutocapitalization(.characters)
+            .textInputAutocapitalization(.never)
+            .keyboardType(.asciiCapable)
             .submitLabel(.done)
         #else
-        TextField("PV1-……", text: $keyText)
+        TextField("密钥（1–128 位字母/数字/特殊符号）", text: $keyText)
             .textFieldStyle(.roundedBorder)
             .font(.system(.body, design: .monospaced))
         #endif
     }
 
     private var keySection: some View {
-        GroupBox("密钥（256 bit）") {
+        GroupBox("密钥（1–128 位，字母/数字/特殊符号）") {
             VStack(alignment: .leading, spacing: 8) {
                 keyField
+                HStack(spacing: 10) {
+                    Text("生成长度 \(keyLength) 位")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 110, alignment: .leading)
+                    Slider(value: Binding(
+                        get: { Double(keyLength) },
+                        set: { keyLength = Int($0.rounded()) }
+                    ), in: Double(KeyCodec.minLength)...Double(KeyCodec.maxLength), step: 1)
+                }
                 HStack(spacing: 8) {
                     Button("随机生成") { generateKey() }
                     Button("复制") {
                         Platform.copyToClipboard(keyText)
                         statusText = "已复制到剪贴板"
                     }
+                    .disabled(keyText.isEmpty)
                     Button("存入钥匙串") {
                         KeychainStore.save(key: keyText, label: keychainLabel)
                         statusText = "已存入钥匙串"
                     }
+                    .disabled(keyText.isEmpty)
                 }
-                .disabled(keyText.isEmpty)
                 .buttonStyle(.bordered)
                 Text(strengthText)
                     .font(.caption)
@@ -232,7 +244,8 @@ struct ProtectView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Button(running ? "转换中…" : "开始转换") { start() }
-                        .disabled(running || inputURL == nil || payload.isEmpty)
+                        .disabled(running || inputURL == nil
+                                  || keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("取消") { engine?.cancel() }
                         .disabled(!running)
                     Spacer()
@@ -312,7 +325,8 @@ struct ProtectView: View {
             outputURL = Platform.documentsDirectory
                 .appendingPathComponent(base + "_veil.mp4")
             loadGeometry(url)
-            if let saved = KeychainStore.load(label: keychainLabel), keyText.isEmpty {
+            if let saved = KeychainStore.load(label: keychainLabel), keyText.isEmpty,
+               (try? KeyCodec.validate(saved)) != nil {
                 keyText = saved
             }
         case .failure(let err):
@@ -349,10 +363,10 @@ struct ProtectView: View {
 
     private func generateKey() {
         do {
-            let g = try KeyCodec.generate()
-            keyText = g.pretty
-            payload = g.payload
-            KeychainStore.save(key: g.pretty, label: keychainLabel)
+            let key = try KeyCodec.generate(length: keyLength)
+            keyText = key
+            errorText = nil
+            KeychainStore.save(key: key, label: keychainLabel)
         } catch {
             errorText = error.localizedDescription
         }
@@ -360,12 +374,10 @@ struct ProtectView: View {
 
     private func start() {
         guard let input = inputURL, let output = outputURL else { return }
-        var p = payload
+        let p: String
         do {
-            let parsed = try KeyCodec.normalize(keyText)
-            p = parsed.payload
-            payload = p
-            keyText = parsed.pretty
+            p = try KeyCodec.validate(keyText)
+            keyText = p
         } catch {
             errorText = error.localizedDescription
             return
@@ -394,7 +406,7 @@ struct ProtectView: View {
                 }
             }
             do {
-                let rep = try eng.run(input: input, output: output, payload: p,
+                let rep = try eng.run(input: input, output: output, key: p,
                                      forcedBlockSize: nil) { v, msg in
                     DispatchQueue.main.async {
                         progress = v
@@ -425,15 +437,20 @@ struct ProtectView: View {
     #endif
 
     private var strengthText: String {
-        if payload.isEmpty { return "未设置密钥" }
-        let bits = KeyCodec.effectiveBits(payload)
-        return "强度 \(bits) bit"
+        let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "未设置密钥" }
+        guard let key = try? KeyCodec.validate(keyText) else { return "密钥格式无效（需 1–128 位，不能含空格或非 ASCII 字符）" }
+        let bits = KeyCodec.effectiveBits(key)
+        let weak = key.count < 8 ? " · 强度较弱" : ""
+        return "强度约 \(bits) bit · \(key.count) 位\(weak)"
     }
 
     private var strengthColor: Color {
-        if payload.isEmpty { return .secondary }
-        let bits = KeyCodec.effectiveBits(payload)
-        if bits < 80 { return .red }
+        let trimmed = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .secondary }
+        guard let key = try? KeyCodec.validate(keyText) else { return .red }
+        let bits = KeyCodec.effectiveBits(key)
+        if bits < 40 { return .red }
         if bits < 128 { return .orange }
         return .green
     }
@@ -600,11 +617,12 @@ struct RevealView: View {
     }
 
     private var iosKeyField: some View {
-        TextField("PV1-…（密钥）", text: $keyText)
+        TextField("密钥（1–128 位字母/数字/特殊符号）", text: $keyText)
             .textFieldStyle(.roundedBorder)
             .font(.system(.body, design: .monospaced))
             .autocorrectionDisabled()
-            .textInputAutocapitalization(.characters)
+            .textInputAutocapitalization(.never)
+            .keyboardType(.asciiCapable)
             .submitLabel(.done)
             .padding(.horizontal)
     }
@@ -744,7 +762,7 @@ struct RevealView: View {
                         .background(Capsule().fill(Color.secondary.opacity(0.15)))
                 }
 
-                TextField("PV1-……（密钥）", text: $keyText)
+                TextField("密钥（1–128 位字母/数字/特殊符号）", text: $keyText)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
 
@@ -825,7 +843,8 @@ struct RevealView: View {
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         openedURL = url
-        if let saved = KeychainStore.load(label: keychainLabel) { keyText = saved }
+        if let saved = KeychainStore.load(label: keychainLabel),
+           (try? KeyCodec.validate(saved)) != nil { keyText = saved }
     }
     #endif
 
@@ -849,17 +868,26 @@ struct RevealView: View {
 
     private func selectVideo(_ url: URL) {
         openedURL = url
-        if let saved = KeychainStore.load(label: keychainLabel) { keyText = saved }
+        if let saved = KeychainStore.load(label: keychainLabel),
+           (try? KeyCodec.validate(saved)) != nil {
+            keyText = saved
+        }
     }
 
     private func startPlayback() {
         guard let url = openedURL else { return }
-        Platform.keepScreenOn(true)
-        ctrl.open(url: url, keyText: keyText)
-        ctrl.play()
-        #if os(iOS)
-        zoomScale = 1.0
-        #endif
+        do {
+            let key = try KeyCodec.validate(keyText)
+            keyText = key
+            Platform.keepScreenOn(true)
+            ctrl.open(url: url, keyText: key)
+            ctrl.play()
+            #if os(iOS)
+            zoomScale = 1.0
+            #endif
+        } catch {
+            ctrl.message = error.localizedDescription
+        }
     }
 
     private func stopPlayback() {
@@ -1337,7 +1365,7 @@ struct RuleView: View {
            └─ GOP = 100，轮换突变落在 I 帧
 
         5. 密钥
-           ├─ 256 bit → Crockford Base32 52 位 + 4 位校验（PV1- 前缀）
+           ├─ 1–128 位 ASCII 可打印字符（字母/数字/特殊符号，不含空格）；随机生成默认 8 位、长度可调
            └─ 派生：SHA-256(root‖purpose‖BE32(epoch))，keystream = SHA-256(seed‖BE32(counter))
 
         6. 不做

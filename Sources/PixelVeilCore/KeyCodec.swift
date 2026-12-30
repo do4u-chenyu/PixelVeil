@@ -1,121 +1,80 @@
 import Foundation
 import Security
 
+/// 密钥规则：1–128 位 ASCII 可打印字符（字母、数字、特殊符号，0x21–0x7E，不含空格）。
+/// 密钥原样参与派生（SHA256(UTF8(key))），不做大小写/字符纠错/分隔符处理。
 public enum KeyCodec {
-    public static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
-    public static let payloadLen = 52
-    public static let prefix = "PV1"
+    public static let minLength = 1
+    public static let maxLength = 128
+    public static let defaultLength = 8
 
-    // MARK: - 编码
+    /// 允许的 94 个字符：0x21('!') ... 0x7E('~')
+    public static let alphabet: [Character] = (0x21...0x7E).map { Character(UnicodeScalar(UInt8($0))) }
 
-    public static func base32(_ bytes: [UInt8]) -> String {
-        var bits: [UInt8] = []
-        bits.reserveCapacity(bytes.count * 8 + 4)
-        for b in bytes {
-            var i = 7
-            while i >= 0 {
-                bits.append((b >> UInt8(i)) & 1)
-                i -= 1
-            }
-        }
-        while bits.count % 5 != 0 { bits.append(0) }
-        var out = ""
-        out.reserveCapacity(bits.count / 5)
-        var i = 0
-        while i < bits.count {
-            var v = 0
-            for k in 0..<5 { v = (v << 1) | Int(bits[i + k]) }
-            out.append(alphabet[v])
-            i += 5
-        }
-        return out
-    }
-
-    public static func checksum(_ payload: String) -> String {
-        let digest = Array(KeyDerivation(payload: payload).root)
-        var s = ""
-        for i in 0..<4 {
-            s.append(alphabet[Int(digest[i]) & 31])
-        }
-        return s
-    }
-
-    /// PV1-XXXXXX-...-CCCC
-    public static func pretty(_ payload: String) -> String {
-        var groups: [String] = []
-        var i = 0
-        while i < payload.count {
-            let start = payload.index(payload.startIndex, offsetBy: i)
-            let end = payload.index(start, offsetBy: min(6, payload.count - i))
-            groups.append(String(payload[start..<end]))
-            i += 6
-        }
-        return prefix + "-" + groups.joined(separator: "-") + "-" + checksum(payload)
-    }
-
-    // MARK: - 解析
-
-    public struct Parsed {
-        public let payload: String
-        public let pretty: String
-        public let bits: Int
-        public let checksumValid: Bool?
-    }
-
-    public enum KeyError: Error, LocalizedError {
-        case tooShort
-        case checksumMismatch
+    public enum KeyError: Error, LocalizedError, Equatable {
+        case empty
+        case invalidLength
+        case tooLong
+        case invalidCharacter(Character)
 
         public var errorDescription: String? {
             switch self {
-            case .tooShort: return "密钥长度不足：需要 52 位有效字符"
-            case .checksumMismatch: return "校验位不匹配，密钥可能抄错"
+            case .empty:
+                return "密钥不能为空"
+            case .invalidLength:
+                return "密钥长度需在 1–128 位之间"
+            case .tooLong:
+                return "密钥最长 128 位"
+            case .invalidCharacter(let c):
+                return "密钥只能包含字母、数字和特殊符号（不含空格），无效字符：\"\(c)\""
             }
         }
     }
 
-    public static func normalize(_ text: String) throws -> Parsed {
-        var s = text.uppercased()
-        for junk in ["PV1-", "PV1", "-", " ", "_", "\n", "\t", "\r"] {
-            s = s.replacingOccurrences(of: junk, with: "")
+    /// 去掉首尾空白后校验长度与字符集，返回密钥原样
+    public static func validate(_ text: String) throws -> String {
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if key.isEmpty { throw KeyError.empty }
+        var count = 0
+        for ch in key {
+            count += 1
+            if count > maxLength { throw KeyError.tooLong }
+            guard let ascii = ch.asciiValue, ascii >= 0x21, ascii <= 0x7E else {
+                throw KeyError.invalidCharacter(ch)
+            }
         }
-        s = s.replacingOccurrences(of: "I", with: "1")
-            .replacingOccurrences(of: "L", with: "1")
-            .replacingOccurrences(of: "O", with: "0")
-        guard s.count >= payloadLen else { throw KeyError.tooShort }
-        let payload = String(s.prefix(payloadLen))
-        let tail = String(s.dropFirst(payloadLen))
-        var valid: Bool? = nil
-        if !tail.isEmpty {
-            let expect = checksum(payload)
-            valid = tail.hasPrefix(expect)
-            if valid == false { throw KeyError.checksumMismatch }
-            if tail.count >= 4 { valid = String(tail.prefix(4)) == expect }
-        }
-        return Parsed(payload: payload,
-                      pretty: pretty(payload),
-                      bits: effectiveBits(payload),
-                      checksumValid: valid)
+        return key
     }
 
-    /// 按字符表中实际出现的符号数估算熵（52 字符 × 5 bit = 260 位上限，实际取 256）
-    public static func effectiveBits(_ payload: String) -> Int {
-        let distinct = Set(payload).count
-        let perChar = log2(Double(max(distinct, 1)))
-        return min(256, Int(Double(payload.count) * perChar))
+    /// 按密钥中实际出现的不同字符数估算熵（单字符上限按 94 字符集计）
+    public static func effectiveBits(_ key: String) -> Int {
+        let distinct = Set(key).count
+        let perChar = log2(Double(min(max(distinct, 2), alphabet.count)))
+        let cap = Int(Double(maxLength) * log2(Double(alphabet.count)))
+        return min(cap, Int(Double(key.count) * perChar))
     }
 
-    // MARK: - 生成
-
-    /// 256 bit CSPRNG -> 52 位 payload
-    public static func generate() throws -> (payload: String, pretty: String, bytes: [UInt8]) {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        guard status == errSecSuccess else {
-            throw NSError(domain: "PixelVeil", code: Int(status),
-                          userInfo: [NSLocalizedDescriptionKey: "安全随机数生成失败"])
+    /// CSPRNG + 拒绝采样，从 94 字符集中均匀抽取 length 位（默认 8 位）
+    public static func generate(length: Int = defaultLength) throws -> String {
+        guard length >= minLength && length <= maxLength else { throw KeyError.invalidLength }
+        let charset = alphabet
+        let n = UInt32(charset.count)
+        let limit = (256 / n) * n // 188：只接受 0..<188，丢弃 188...255 保证均匀
+        var out = ""
+        out.reserveCapacity(length)
+        while out.count < length {
+            var bytes = [UInt8](repeating: 0, count: 64)
+            let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+            guard status == errSecSuccess else {
+                throw NSError(domain: "PixelVeil", code: Int(status),
+                              userInfo: [NSLocalizedDescriptionKey: "安全随机数生成失败"])
+            }
+            for b in bytes where out.count < length {
+                if UInt32(b) < limit {
+                    out.append(charset[Int(b) % charset.count])
+                }
+            }
         }
-        let payload = String(base32(bytes).prefix(payloadLen))
-        return (payload, pretty(payload), bytes)
+        return out
     }
 }

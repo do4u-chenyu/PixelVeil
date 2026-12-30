@@ -24,10 +24,10 @@ public final class AudioMasker {
     private var cachedPerm: [Int] = []
     private var cachedInv: [Int] = []
 
-    public init(payload: String, channels: Int, blockFrames: Int = 1024,
+    public init(key: String, channels: Int, blockFrames: Int = 1024,
                 superChunks: Int = AudioMasker.defaultSuperChunks,
                 startBlock: Int = 0) {
-        self.deriv = KeyDerivation(payload: payload)
+        self.deriv = KeyDerivation(key: key)
         self.channels = max(1, channels)
         self.blockFrames = max(2, blockFrames)
         self.superChunks = max(2, superChunks)

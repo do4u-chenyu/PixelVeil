@@ -24,7 +24,7 @@ macOS 原生 GUI 工具，按 **像素分块置乱规则 v1.1** 把普通 H.264 
 
 源片的音轨不再被丢弃：用**同一把密钥**做音轨混淆，输出仍是标准 AAC，任何播放器都能播（听到的是打乱的断续音节，听不出原句）。
 
-- 派生：`payload → SHA256 → root`，`stream(purpose:"audio", epoch:超块号)`，与画面共用同一套字节流与拒绝采样
+- 派生：`key → SHA256 → root`，`stream(purpose:"audio", epoch:超块号)`，与画面共用同一套字节流与拒绝采样
 - 变换：**波形级小片搬移**。小片 = 1024 帧（48 kHz ≈ 21.3 ms，与一个 AAC 帧对齐），32 个小片打成一个超块（≈ 0.68 s），只在超块内交换小片先后顺序
 - 为什么是"搬小片"而不是"逐样本置换"：逐样本置换会把连续波形打碎成全频噪声，AAC 在 128 k 下对噪声极不友好，实测还原 SNR 只有 5.3 dB；改成整片搬移后波形连续，编码器看到的频谱与原片一致
 - 声道：以"帧"（同一时刻各声道）为单位整体搬移，声道关系不破坏
@@ -41,8 +41,8 @@ macOS 原生 GUI 工具，按 **像素分块置乱规则 v1.1** 把普通 H.264 
 | 粉红噪声（宽带最难） | −2.9 dB | **14.7 dB** | 14.3 dB |
 
 ```bash
-PixelVeil --audiounmask in.mp4 out.wav <PAYLOAD52> [起始超块号]   # 调试：把音轨还原成 WAV
-PixelVeil --convert in.mp4 out.mp4 <PAYLOAD52>                   # 转换（音轨一并处理）
+PixelVeil --audiounmask in.mp4 out.wav <KEY> [起始超块号]   # 调试：把音轨还原成 WAV
+PixelVeil --convert in.mp4 out.mp4 <KEY>                   # 转换（音轨一并处理）
 PV_PLAIN=1 PixelVeil --convert ...                               # 视频不混淆的直通基准
 ```
 
@@ -50,8 +50,8 @@ PV_PLAIN=1 PixelVeil --convert ...                               # 视频不混�
 
 ```bash
 PixelVeil --selftest                       # 跑 5 项自检，全部通过退出码 0
-PixelVeil --convert in.mp4 out.mp4 <PAYLOAD52>   # 无 GUI 的批量转换，打印 JSON 报告
-PV_PLAIN=1 PixelVeil --convert in.mp4 out.mp4 <PAYLOAD52>  # 基准对照：跳过变换，只跑同参数编码
+PixelVeil --convert in.mp4 out.mp4 <KEY>   # 无 GUI 的批量转换，打印 JSON 报告
+PV_PLAIN=1 PixelVeil --convert in.mp4 out.mp4 <KEY>  # 基准对照：跳过变换，只跑同参数编码
 ```
 
 实测（本机，1080p 25fps 250 帧）：转换端到端 **1.63 s**（约 153 fps）；
@@ -98,7 +98,7 @@ PixelVeil/
 │   │   ├── Derivation.swift         # SHA-256 派生 + 拒绝采样 + Fisher-Yates + 姿态
 │   │   ├── Tiling.swift             # 分块、同形状组、EPOCH 参数集
 │   │   ├── FrameTransform.swift     # 平面级前向/逆向变换（Y 与 CbCr 交织）
-│   │   ├── KeyCodec.swift           # 256bit 生成、Crockford Base32、校验位
+│   │   ├── KeyCodec.swift           # 密钥生成（1–128 位）与字符集校验
 │   │   ├── SelfTest.swift           # 5 项自检
 │   │   └── Resources/vectors.json   # 与 Python 基线对账的向量
 │   ├── PixelVeil/                   # GUI
@@ -132,7 +132,7 @@ PixelVeil/
 派生链（Swift 与 Python 逐位一致）：
 
 ```
-payload52 ──SHA256──► root ──SHA256(root‖purpose‖BE32(epoch))──► seed
+key ──SHA256──► root ──SHA256(root‖purpose‖BE32(epoch))──► seed
 seed ──SHA256(seed‖BE32(counter)) 逐块拼接──► keystream
 bounded(n) = 拒绝采样（丢弃 u ≥ (2^32÷n)·n），取 u mod n
 ```
@@ -148,7 +148,7 @@ bounded(n) = 拒绝采样（丢弃 u ≥ (2^32÷n)·n），取 u mod n
 [PASS] 像素金黄向量          100x70 s=16 · 编码差异 0 · 往返差异 0
 [PASS] 平面往返（Y + CbCr）   1920x1080 s=40 blocks=1296 epochs=3 max|err|=0
 [PASS] epoch 时效（EPOCH=100）帧0/99 → epoch0，帧100 → epoch1
-[PASS] 密钥生成与校验        PV1-…-… 长度 69 字符，往返解析通过
+[PASS] 密钥生成与校验        默认 8 位 · 1/128 位生成 · 94 字符集 · 全部校验用例通过
 ```
 
 - 「像素金黄向量」是把 Swift 的编码输出与 Python 的输出**逐字节**比对（同一密钥、同一分块、同一 epoch），
@@ -190,7 +190,7 @@ bounded(n) = 拒绝采样（丢弃 u ≥ (2^32÷n)·n），取 u mod n
 
 ## 七、GUI 一览
 
-- **保护**：选输入视频 → 自动显示分辨率/块边长/块数 → 密钥（随机生成 256 bit 或粘贴）→ 输出位置 → 开始。
+- **保护**：选输入视频 → 自动显示分辨率/块边长/块数 → 密钥（可调长度 1–128 位随机生成，默认 8 位，或手动输入）→ 输出位置 → 开始。
   完成后显示帧数、分组构成、输出体积，并可「在 Finder 中显示」。
 - **播放**：打开混淆视频 → 输入密钥 → 播放/暂停/停止。画面在内存里还原后直接送渲染层，明文帧不落盘。
   顶部会显示当前 epoch 与帧号。
@@ -201,13 +201,9 @@ bounded(n) = 拒绝采样（丢弃 u ≥ (2^32÷n)·n），取 u mod n
 
 ## 八、密钥格式
 
-```
-PV1-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXX-CCCC
-└─┬─┘└──────────────────── 52 位 Crockford Base32 ───────────────────┘└┬─┘
- 前缀            256 bit = 32 字节（CSPRNG 生成）                      4 位校验
-```
-
-- 字符表 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`（去掉 I/L/O/U，避免手抄歧义）
-- 校验位 = `SHA256(payload)` 前 4 字节各取低 5 bit 映射到字符表
-- 输入时自动去掉前缀、连字符、空格，并做 I→1、L→1、O→0 纠错
-- 总长 69 字符，强度恒为 256 bit
+- 长度 **1–128 位**，不能为空；字符集为 **ASCII 可打印 94 字符**（`0x21`–`0x7E`：大小写字母 + 数字 + 全部特殊符号，不含空格）
+- 密钥原样参与派生（`SHA-256(UTF8(key))`），保留大小写与所有符号，不做纠错/去字符/加前缀
+- 输入时仅去掉首尾空白；非法字符（空格、控制字符、非 ASCII）或超长会被拒绝
+- 随机生成：默认 **8 位**，长度可在 1–128 间调整；CSPRNG + 拒绝采样保证 94 字符均匀分布
+- 强度显示按密钥长度与出现过的不同字符数估算（上限 128 × log2(94) ≈ 838 bit）
+- 旧版 `PV1-` 52 位 Crockford Base32 + 校验位格式已停用

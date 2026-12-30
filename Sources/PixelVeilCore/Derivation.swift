@@ -1,12 +1,12 @@
 import CryptoKit
 import Foundation
 
-/// 确定性派生：payload(52 位 Crockford Base32) -> root -> (purpose, epoch) -> 字节流
+/// 确定性派生：key(1–128 位 ASCII 可打印字符) -> root -> (purpose, epoch) -> 字节流
 public struct KeyDerivation {
     public let root: Data
 
-    public init(payload: String) {
-        self.root = Data(SHA256.hash(data: Data(payload.utf8)))
+    public init(key: String) {
+        self.root = Data(SHA256.hash(data: Data(key.utf8)))
     }
 
     public init(root: Data) {
